@@ -525,18 +525,15 @@ const brushWidth = (pressure) => {
   return (SIZES[sizeKey] * (0.4 + p * 1.2)) / camera.z;
 };
 
-// Palm rejection by contact size, not input history: a palm is a huge
-// contact patch, a fingertip or a degraded Apple Pencil (which iOS sometimes
-// reports as plain "touch") is tiny. Small contacts always get to draw.
-const isPalm = (e) => Math.max(e.width || 0, e.height || 0) > 30;
+// Real-device telemetry: iPad fingertips report 42-83px contact patches, so
+// size only identifies truly huge contacts as palms. Regular touch draws;
+// palm-between-letters is handled by a short post-pen quiet window instead.
+const isPalm = (e) => Math.max(e.width || 0, e.height || 0) >= 90;
+const PEN_QUIET_MS = 700; // after pen lifts, touch may navigate but not draw
 
 function allowedForTool(e) {
   if (e.pointerType === "pen") { penSeen = true; return true; }
-  if (e.pointerType === "touch") {
-    if (penActive) return false; // pen physically down mutes everything
-    if (isPalm(e)) return false;
-    return true;
-  }
+  if (e.pointerType === "touch") return !penActive && !isPalm(e);
   return true;
 }
 
@@ -599,6 +596,12 @@ canvas.addEventListener("pointerdown", (e) => {
   }
   if (!allowedForTool(e)) {
     diag("drop", e, { why: "tool-not-allowed" });
+    return;
+  }
+  // single touch right after the pen lifted = almost always the resting palm
+  // between letters. It may become a pinch partner but must not ink.
+  if (e.pointerType === "touch" && performance.now() - lastPenUp < PEN_QUIET_MS) {
+    diag("drop", e, { why: "pen-quiet-window" });
     return;
   }
 
