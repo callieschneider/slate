@@ -1,0 +1,1149 @@
+/* Sketchpad v3 — our own multi-device live whiteboard. */
+"use strict";
+
+// ============================== constants ==============================
+
+const COLORS = ["#1d1d21", "#e0322f", "#1a6ee0", "#149a4c", "#f5a11a", "#8e44e8"];
+const SIZES = { S: 3, M: 6, L: 12, XL: 22 }; // brush size in screen px at current zoom
+const TEXT_SIZES = { S: 16, M: 24, L: 40, XL: 64 };
+const MIN_ZOOM = 0.05;
+const MAX_ZOOM = 8;
+const UNDO_MAX = 60;
+
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+const dpr = Math.max(window.devicePixelRatio || 1, 1);
+
+const uid = () =>
+  crypto.randomUUID ? crypto.randomUUID() : Date.now() + "-" + Math.random().toString(36).slice(2);
+
+// ============================== state ==============================
+
+const shapes = new Map(); // id -> shape
+let zCounter = 1;
+
+let tool = "draw";
+let color = COLORS[0];
+let sizeKey = "M";
+let selectedId = null;
+let editingTextId = null;
+let dirty = true;
+
+const camera = { x: 0, y: 0, z: 1 };
+
+// ============================== sync ==============================
+
+let ws = null;
+let wsOpen = false;
+let reconnectDelay = 800;
+const outbox = [];
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.onopen = () => {
+    wsOpen = true;
+    reconnectDelay = 800;
+    setStatus(true);
+    while (outbox.length) ws.send(outbox.shift());
+  };
+  ws.onclose = () => {
+    wsOpen = false;
+    setStatus(false);
+    setTimeout(connect, reconnectDelay);
+    reconnectDelay = Math.min(reconnectDelay * 1.6, 10_000);
+  };
+  ws.onerror = () => ws.close();
+  ws.onmessage = (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+    if (msg.t === "init") {
+      shapes.clear();
+      for (const s of msg.shapes) {
+        shapes.set(s.id, s);
+        zCounter = Math.max(zCounter, (s.z || 0) + 1);
+      }
+      dirty = true;
+    } else if (msg.t === "ops") {
+      for (const op of msg.ops) {
+        if (op.op === "put") {
+          shapes.set(op.shape.id, op.shape);
+          zCounter = Math.max(zCounter, (op.shape.z || 0) + 1);
+        } else if (op.op === "del") {
+          shapes.delete(op.id);
+          if (selectedId === op.id) setSelected(null);
+        }
+      }
+      dirty = true;
+    } else if (msg.t === "presence") {
+      setOnline(msg.online);
+    }
+  };
+}
+
+function sendOps(ops) {
+  const data = JSON.stringify({ t: "ops", ops });
+  if (wsOpen) ws.send(data);
+  else outbox.push(data);
+}
+
+function putShape(shape, { broadcast = true } = {}) {
+  shapes.set(shape.id, shape);
+  if (broadcast) sendOps([{ op: "put", shape }]);
+  dirty = true;
+}
+function delShape(id, { broadcast = true } = {}) {
+  shapes.delete(id);
+  if (selectedId === id) setSelected(null);
+  if (broadcast) sendOps([{ op: "del", id }]);
+  dirty = true;
+}
+
+// ============================== undo / redo ==============================
+
+const undoStack = [];
+const redoStack = [];
+
+function pushUndo(entries) {
+  if (!entries.length) return;
+  undoStack.push(entries);
+  if (undoStack.length > UNDO_MAX) undoStack.shift();
+  redoStack.length = 0;
+  updateBar();
+}
+
+function applyEntries(entries, dir) {
+  const ops = [];
+  for (const e of entries) {
+    const target = dir === "undo" ? e.before : e.after;
+    if (target) {
+      shapes.set(e.id, target);
+      ops.push({ op: "put", shape: target });
+    } else {
+      shapes.delete(e.id);
+      if (selectedId === e.id) setSelected(null);
+      ops.push({ op: "del", id: e.id });
+    }
+  }
+  sendOps(ops);
+  dirty = true;
+}
+
+function undo() {
+  const entries = undoStack.pop();
+  if (!entries) return;
+  applyEntries(entries, "undo");
+  redoStack.push(entries);
+  updateBar();
+}
+function redo() {
+  const entries = redoStack.pop();
+  if (!entries) return;
+  applyEntries(entries, "redo");
+  undoStack.push(entries);
+  updateBar();
+}
+
+const snap = (s) => (s ? JSON.parse(JSON.stringify(s)) : null);
+
+// ============================== camera ==============================
+
+const toWorld = (sx, sy) => ({ x: sx / camera.z + camera.x, y: sy / camera.z + camera.y });
+const toScreen = (wx, wy) => ({ x: (wx - camera.x) * camera.z, y: (wy - camera.y) * camera.z });
+
+function zoomAt(sx, sy, factor) {
+  const before = toWorld(sx, sy);
+  camera.z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, camera.z * factor));
+  const after = toWorld(sx, sy);
+  camera.x += before.x - after.x;
+  camera.y += before.y - after.y;
+  dirty = true;
+  updateZoomLabel();
+}
+
+function zoomToFit() {
+  if (!shapes.size) {
+    camera.x = 0; camera.y = 0; camera.z = 1;
+  } else {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const s of shapes.values()) {
+      const b = getBBox(s);
+      minX = Math.min(minX, b.x); minY = Math.min(minY, b.y);
+      maxX = Math.max(maxX, b.x + b.w); maxY = Math.max(maxY, b.y + b.h);
+    }
+    const pad = 60;
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const z = Math.min(
+      MAX_ZOOM,
+      Math.max(MIN_ZOOM, Math.min(vw / (maxX - minX + pad * 2), vh / (maxY - minY + pad * 2)))
+    );
+    camera.z = Math.min(z, 2);
+    camera.x = (minX + maxX) / 2 - vw / camera.z / 2;
+    camera.y = (minY + maxY) / 2 - vh / camera.z / 2;
+  }
+  dirty = true;
+  updateZoomLabel();
+}
+
+// ============================== geometry / hit testing ==============================
+
+const textMeasureCtx = document.createElement("canvas").getContext("2d");
+
+function textMetrics(shape) {
+  textMeasureCtx.font = `500 ${shape.size}px -apple-system, "SF Pro", "Segoe UI", sans-serif`;
+  const lines = shape.text.split("\n");
+  let w = 0;
+  for (const line of lines) w = Math.max(w, textMeasureCtx.measureText(line || " ").width);
+  return { w, h: lines.length * shape.size * 1.3, lines };
+}
+
+function getBBox(s) {
+  if (s.type === "stroke") {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, maxW = 0;
+    for (const [x, y, w] of s.pts) {
+      minX = Math.min(minX, x); minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
+      maxW = Math.max(maxW, w);
+    }
+    const r = maxW / 2;
+    return { x: minX - r, y: minY - r, w: maxX - minX + maxW, h: maxY - minY + maxW };
+  }
+  if (s.type === "image") return { x: s.x, y: s.y, w: s.w, h: s.h };
+  if (s.type === "text") {
+    const m = textMetrics(s);
+    return { x: s.x, y: s.y, w: m.w, h: m.h };
+  }
+  return { x: 0, y: 0, w: 0, h: 0 };
+}
+
+function distToSegment(p, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  let t = len2 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2 : 0;
+  t = Math.max(0, Math.min(1, t));
+  const px = a.x + t * dx - p.x, py = a.y + t * dy - p.y;
+  return Math.hypot(px, py);
+}
+
+function hitShape(pt, pad) {
+  const ordered = [...shapes.values()].sort((a, b) => (b.z || 0) - (a.z || 0));
+  for (const s of ordered) {
+    if (s.type === "stroke") {
+      const b = getBBox(s);
+      if (pt.x < b.x - pad || pt.x > b.x + b.w + pad || pt.y < b.y - pad || pt.y > b.y + b.h + pad) continue;
+      const pts = s.pts;
+      if (pts.length === 1) {
+        if (Math.hypot(pt.x - pts[0][0], pt.y - pts[0][1]) < pts[0][2] / 2 + pad) return s;
+        continue;
+      }
+      for (let i = 1; i < pts.length; i++) {
+        const w = Math.max(pts[i - 1][2], pts[i][2]);
+        if (
+          distToSegment(pt, { x: pts[i - 1][0], y: pts[i - 1][1] }, { x: pts[i][0], y: pts[i][1] }) <
+          w / 2 + pad
+        )
+          return s;
+      }
+    } else {
+      const b = getBBox(s);
+      if (pt.x >= b.x - pad && pt.x <= b.x + b.w + pad && pt.y >= b.y - pad && pt.y <= b.y + b.h + pad)
+        return s;
+    }
+  }
+  return null;
+}
+
+// ============================== rendering ==============================
+
+const imageCache = new Map(); // src -> HTMLImageElement
+
+function getImage(src) {
+  let img = imageCache.get(src);
+  if (!img) {
+    img = new Image();
+    img.onload = () => (dirty = true);
+    img.src = src;
+    imageCache.set(src, img);
+  }
+  return img;
+}
+
+function resizeCanvas() {
+  canvas.width = Math.round(window.innerWidth * dpr);
+  canvas.height = Math.round(window.innerHeight * dpr);
+  canvas.style.width = window.innerWidth + "px";
+  canvas.style.height = window.innerHeight + "px";
+  dirty = true;
+}
+window.addEventListener("resize", () => {
+  resizeCanvas();
+  clampPanels();
+});
+resizeCanvas();
+
+function drawStroke(s) {
+  const pts = s.pts;
+  ctx.strokeStyle = s.color;
+  ctx.fillStyle = s.color;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  const minW = 0.5 / camera.z;
+  if (pts.length === 1) {
+    ctx.beginPath();
+    ctx.arc(pts[0][0], pts[0][1], Math.max(pts[0][2], minW) / 2, 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
+  for (let i = 1; i < pts.length; i++) {
+    ctx.lineWidth = Math.max((pts[i - 1][2] + pts[i][2]) / 2, minW);
+    ctx.beginPath();
+    ctx.moveTo(pts[i - 1][0], pts[i - 1][1]);
+    ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.stroke();
+  }
+}
+
+function render() {
+  requestAnimationFrame(render);
+  if (!dirty) return;
+  dirty = false;
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+
+  ctx.setTransform(
+    dpr * camera.z, 0, 0, dpr * camera.z,
+    -camera.x * camera.z * dpr, -camera.y * camera.z * dpr
+  );
+
+  const ordered = [...shapes.values()].sort((a, b) => (a.z || 0) - (b.z || 0));
+  for (const s of ordered) {
+    if (s.type === "stroke") drawStroke(s);
+    else if (s.type === "image") {
+      const img = getImage(s.src);
+      if (img.complete && img.naturalWidth) ctx.drawImage(img, s.x, s.y, s.w, s.h);
+      else {
+        ctx.fillStyle = "rgba(0,0,0,0.06)";
+        ctx.fillRect(s.x, s.y, s.w, s.h);
+      }
+    } else if (s.type === "text") {
+      if (s.id === editingTextId) continue;
+      ctx.fillStyle = s.color;
+      ctx.font = `500 ${s.size}px -apple-system, "SF Pro", "Segoe UI", sans-serif`;
+      ctx.textBaseline = "top";
+      const lines = s.text.split("\n");
+      for (let i = 0; i < lines.length; i++) {
+        ctx.fillText(lines[i], s.x, s.y + i * s.size * 1.3 + s.size * 0.15);
+      }
+    }
+  }
+
+  // selection overlay
+  const sel = selectedId && shapes.get(selectedId);
+  if (sel) {
+    const b = getBBox(sel);
+    const pad = 8 / camera.z;
+    const x = b.x - pad, y = b.y - pad, w = b.w + pad * 2, h = b.h + pad * 2;
+    ctx.strokeStyle = "#1a6ee0";
+    ctx.lineWidth = 1.5 / camera.z;
+    ctx.setLineDash([6 / camera.z, 4 / camera.z]);
+    ctx.strokeRect(x, y, w, h);
+    ctx.setLineDash([]);
+    const hs = 11 / camera.z;
+    ctx.fillStyle = "#ffffff";
+    for (const [cx, cy] of [[x, y], [x + w, y], [x, y + h], [x + w, y + h]]) {
+      ctx.fillRect(cx - hs / 2, cy - hs / 2, hs, hs);
+      ctx.strokeRect(cx - hs / 2, cy - hs / 2, hs, hs);
+    }
+  }
+}
+requestAnimationFrame(render);
+
+// ============================== selection helpers ==============================
+
+function setSelected(id) {
+  selectedId = id;
+  dirty = true;
+  updateBar();
+}
+
+function selectionHandleAt(pt) {
+  const sel = selectedId && shapes.get(selectedId);
+  if (!sel) return null;
+  const b = getBBox(sel);
+  const pad = 8 / camera.z;
+  const r = 16 / camera.z;
+  const corners = {
+    tl: { x: b.x - pad, y: b.y - pad },
+    tr: { x: b.x + b.w + pad, y: b.y - pad },
+    bl: { x: b.x - pad, y: b.y + b.h + pad },
+    br: { x: b.x + b.w + pad, y: b.y + b.h + pad },
+  };
+  for (const [k, c] of Object.entries(corners)) {
+    if (Math.hypot(pt.x - c.x, pt.y - c.y) < r) return { corner: k, corners };
+  }
+  return null;
+}
+
+function scaleShape(orig, anchor, s) {
+  const out = snap(orig);
+  const sc = (v, a) => a + (v - a) * s;
+  if (out.type === "stroke") {
+    out.pts = orig.pts.map(([x, y, w]) => [sc(x, anchor.x), sc(y, anchor.y), w * s]);
+  } else if (out.type === "image") {
+    out.x = sc(orig.x, anchor.x);
+    out.y = sc(orig.y, anchor.y);
+    out.w = orig.w * s;
+    out.h = orig.h * s;
+  } else if (out.type === "text") {
+    out.x = sc(orig.x, anchor.x);
+    out.y = sc(orig.y, anchor.y);
+    out.size = Math.max(4, orig.size * s);
+  }
+  return out;
+}
+
+function translateShape(orig, dx, dy) {
+  const out = snap(orig);
+  if (out.type === "stroke") out.pts = orig.pts.map(([x, y, w]) => [x + dx, y + dy, w]);
+  else { out.x = orig.x + dx; out.y = orig.y + dy; }
+  return out;
+}
+
+// ============================== input ==============================
+
+const pointers = new Map(); // pointerId -> {x, y, type}
+let penSeen = false;
+let gesture = null; // active gesture object
+let lastTap = { t: 0, x: 0, y: 0 };
+
+const brushWidth = (pressure) => {
+  const p = pressure > 0 ? pressure : 0.5;
+  return (SIZES[sizeKey] * (0.4 + p * 1.2)) / camera.z;
+};
+
+function allowedForTool(e) {
+  if (e.pointerType === "pen") { penSeen = true; return true; }
+  if (e.pointerType === "touch" && penSeen) return false;
+  return true;
+}
+
+canvas.addEventListener("pointerdown", (e) => {
+  if (e.pointerType === "mouse") {
+    try { canvas.setPointerCapture(e.pointerId); } catch {}
+  }
+  commitTextEditor();
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+
+  // two-finger touch => pinch/pan navigation, cancelling any touch-started gesture
+  if (e.pointerType === "touch" && countTouches() === 2) {
+    if (gesture && gesture.cancelOnPinch) cancelGesture();
+    const [a, b] = touchPoints();
+    gesture = {
+      type: "pinch",
+      prevDist: Math.hypot(a.x - b.x, a.y - b.y),
+      prevMid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+    };
+    return;
+  }
+  if (gesture) return;
+  if (!allowedForTool(e)) return;
+
+  const world = toWorld(e.clientX, e.clientY);
+
+  if (tool === "draw") {
+    const shape = {
+      id: uid(), type: "stroke", z: zCounter++,
+      color, pts: [[world.x, world.y, brushWidth(e.pressure)]],
+    };
+    putShape(shape, { broadcast: false });
+    gesture = {
+      type: "draw", pointerId: e.pointerId, shape,
+      lastSync: 0, cancelOnPinch: e.pointerType === "touch",
+    };
+  } else if (tool === "erase") {
+    gesture = { type: "erase", pointerId: e.pointerId, prev: world, entries: [], cancelOnPinch: e.pointerType === "touch" };
+    eraseAt(world, world, gesture);
+  } else if (tool === "pan") {
+    gesture = { type: "pan", pointerId: e.pointerId, prev: { x: e.clientX, y: e.clientY } };
+  } else if (tool === "text") {
+    gesture = { type: "textTap", pointerId: e.pointerId, start: world };
+  } else if (tool === "select") {
+    const handle = selectionHandleAt(world);
+    if (handle) {
+      const sel = shapes.get(selectedId);
+      const anchorKey = { tl: "br", tr: "bl", bl: "tr", br: "tl" }[handle.corner];
+      gesture = {
+        type: "scale", pointerId: e.pointerId, orig: snap(sel),
+        anchor: handle.corners[anchorKey], startCorner: handle.corners[handle.corner],
+        lastSync: 0,
+      };
+      return;
+    }
+    const hit = hitShape(world, 6 / camera.z);
+    if (hit) {
+      setSelected(hit.id);
+      gesture = {
+        type: "move", pointerId: e.pointerId, orig: snap(hit),
+        start: world, moved: false, lastSync: 0,
+      };
+    } else {
+      setSelected(null);
+      gesture = { type: "pan", pointerId: e.pointerId, prev: { x: e.clientX, y: e.clientY } };
+    }
+  }
+});
+
+canvas.addEventListener("pointermove", (e) => {
+  const p = pointers.get(e.pointerId);
+  if (p) { p.x = e.clientX; p.y = e.clientY; }
+  if (!gesture) return;
+
+  if (gesture.type === "pinch") {
+    if (countTouches() < 2) return;
+    const [a, b] = touchPoints();
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    if (gesture.prevDist > 0 && dist > 0) zoomAt(mid.x, mid.y, dist / gesture.prevDist);
+    camera.x -= (mid.x - gesture.prevMid.x) / camera.z;
+    camera.y -= (mid.y - gesture.prevMid.y) / camera.z;
+    gesture.prevDist = dist;
+    gesture.prevMid = mid;
+    dirty = true;
+    return;
+  }
+
+  if (gesture.pointerId !== e.pointerId) return;
+  const world = toWorld(e.clientX, e.clientY);
+
+  if (gesture.type === "draw") {
+    const coalesced = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+    for (const ev of coalesced.length ? coalesced : [e]) {
+      const w = toWorld(ev.clientX, ev.clientY);
+      gesture.shape.pts.push([w.x, w.y, brushWidth(ev.pressure)]);
+    }
+    dirty = true;
+    const now = performance.now();
+    if (now - gesture.lastSync > 140) {
+      gesture.lastSync = now;
+      sendOps([{ op: "put", shape: gesture.shape }]);
+    }
+  } else if (gesture.type === "erase") {
+    eraseAt(gesture.prev, world, gesture);
+    gesture.prev = world;
+  } else if (gesture.type === "pan") {
+    camera.x -= (e.clientX - gesture.prev.x) / camera.z;
+    camera.y -= (e.clientY - gesture.prev.y) / camera.z;
+    gesture.prev = { x: e.clientX, y: e.clientY };
+    dirty = true;
+  } else if (gesture.type === "move") {
+    const dx = world.x - gesture.start.x, dy = world.y - gesture.start.y;
+    if (Math.hypot(dx * camera.z, dy * camera.z) > 3) gesture.moved = true;
+    if (gesture.moved) {
+      const moved = translateShape(gesture.orig, dx, dy);
+      putShape(moved, { broadcast: false });
+      throttledSync(gesture, moved);
+    }
+  } else if (gesture.type === "scale") {
+    const a = gesture.anchor;
+    const d0 = Math.hypot(gesture.startCorner.x - a.x, gesture.startCorner.y - a.y);
+    const d1 = Math.hypot(world.x - a.x, world.y - a.y);
+    if (d0 > 0) {
+      const scaled = scaleShape(gesture.orig, a, Math.max(0.05, d1 / d0));
+      putShape(scaled, { broadcast: false });
+      throttledSync(gesture, scaled);
+    }
+  }
+});
+
+function throttledSync(g, shape) {
+  const now = performance.now();
+  if (now - (g.lastSync || 0) > 140) {
+    g.lastSync = now;
+    sendOps([{ op: "put", shape }]);
+  }
+}
+
+function endGesture(e) {
+  pointers.delete(e.pointerId);
+  if (!gesture) return;
+
+  if (gesture.type === "pinch") {
+    if (countTouches() < 2) gesture = null;
+    return;
+  }
+  if (gesture.pointerId !== e.pointerId) return;
+  const g = gesture;
+  gesture = null;
+
+  if (g.type === "draw") {
+    sendOps([{ op: "put", shape: g.shape }]);
+    pushUndo([{ id: g.shape.id, before: null, after: snap(g.shape) }]);
+  } else if (g.type === "erase") {
+    pushUndo(g.entries);
+  } else if (g.type === "move") {
+    if (g.moved) {
+      const after = shapes.get(g.orig.id);
+      sendOps([{ op: "put", shape: after }]);
+      pushUndo([{ id: g.orig.id, before: g.orig, after: snap(after) }]);
+    } else {
+      // tap on shape: maybe double-tap to edit text
+      handleTap(e, g.orig);
+    }
+  } else if (g.type === "scale") {
+    const after = shapes.get(g.orig.id);
+    sendOps([{ op: "put", shape: after }]);
+    pushUndo([{ id: g.orig.id, before: g.orig, after: snap(after) }]);
+  } else if (g.type === "textTap") {
+    const hit = hitShape(g.start, 6 / camera.z);
+    if (hit && hit.type === "text") openTextEditor(hit.id);
+    else openTextEditor(null, g.start);
+  }
+}
+canvas.addEventListener("pointerup", endGesture);
+canvas.addEventListener("pointercancel", (e) => {
+  pointers.delete(e.pointerId);
+  if (gesture && gesture.type !== "pinch" && gesture.pointerId === e.pointerId) cancelGesture();
+  else if (gesture && gesture.type === "pinch" && countTouches() < 2) gesture = null;
+});
+
+function cancelGesture() {
+  if (!gesture) return;
+  if (gesture.type === "draw") delShape(gesture.shape.id);
+  if (gesture.type === "move" || gesture.type === "scale") {
+    putShape(gesture.orig); // restore
+  }
+  gesture = null;
+}
+
+function handleTap(e, shape) {
+  const now = performance.now();
+  const isDouble =
+    now - lastTap.t < 350 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 24;
+  lastTap = { t: now, x: e.clientX, y: e.clientY };
+  if (isDouble && shape.type === "text") openTextEditor(shape.id);
+}
+
+const countTouches = () => [...pointers.values()].filter((p) => p.type === "touch").length;
+const touchPoints = () => [...pointers.values()].filter((p) => p.type === "touch");
+
+function eraseAt(from, to, g) {
+  const pad = 10 / camera.z;
+  const steps = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / pad));
+  for (let i = 0; i <= steps; i++) {
+    const pt = { x: from.x + ((to.x - from.x) * i) / steps, y: from.y + ((to.y - from.y) * i) / steps };
+    let hit;
+    while ((hit = hitShape(pt, pad))) {
+      g.entries.push({ id: hit.id, before: snap(hit), after: null });
+      delShape(hit.id);
+    }
+  }
+}
+
+// wheel: plain = pan, ctrl/trackpad-pinch = zoom
+canvas.addEventListener(
+  "wheel",
+  (e) => {
+    e.preventDefault();
+    if (e.ctrlKey || e.metaKey) {
+      zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.012));
+    } else {
+      camera.x += e.deltaX / camera.z;
+      camera.y += e.deltaY / camera.z;
+      dirty = true;
+    }
+  },
+  { passive: false }
+);
+
+// block iOS Safari page pinch-zoom
+for (const evt of ["gesturestart", "gesturechange", "gestureend"]) {
+  document.addEventListener(evt, (e) => e.preventDefault());
+}
+
+// ============================== text editor ==============================
+
+const textEditor = document.getElementById("textEditor");
+let editorContext = null; // {id or null, world, size, color, before}
+
+function openTextEditor(id, worldPos) {
+  commitTextEditor();
+  let shape = id ? shapes.get(id) : null;
+  const size = shape ? shape.size : TEXT_SIZES[sizeKey] / camera.z;
+  const world = shape ? { x: shape.x, y: shape.y } : worldPos;
+  const col = shape ? shape.color : color;
+  editorContext = { id, world, size, color: col, before: snap(shape) };
+  editingTextId = id;
+  dirty = true;
+
+  const screen = toScreen(world.x, world.y);
+  textEditor.value = shape ? shape.text : "";
+  textEditor.style.display = "block";
+  textEditor.style.left = screen.x - 5 + "px";
+  textEditor.style.top = screen.y - 4 + "px";
+  textEditor.style.fontSize = size * camera.z + "px";
+  textEditor.style.color = col;
+  autosizeEditor();
+  textEditor.focus();
+}
+
+function autosizeEditor() {
+  textEditor.style.width = "30px";
+  textEditor.style.height = "10px";
+  textEditor.style.width = Math.min(textEditor.scrollWidth + 24, window.innerWidth * 0.9) + "px";
+  textEditor.style.height = textEditor.scrollHeight + 4 + "px";
+}
+textEditor.addEventListener("input", autosizeEditor);
+textEditor.addEventListener("blur", () => commitTextEditor());
+textEditor.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { textEditor.value = editorContext?.before?.text || ""; commitTextEditor(); }
+  e.stopPropagation();
+});
+textEditor.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+function commitTextEditor() {
+  if (!editorContext) return;
+  const ecx = editorContext;
+  editorContext = null;
+  editingTextId = null;
+  textEditor.style.display = "none";
+  const text = textEditor.value.replace(/\s+$/, "");
+  dirty = true;
+
+  if (!text) {
+    if (ecx.id) { delShape(ecx.id); pushUndo([{ id: ecx.id, before: ecx.before, after: null }]); }
+    return;
+  }
+  const shape = ecx.id
+    ? { ...shapes.get(ecx.id), text }
+    : { id: uid(), type: "text", z: zCounter++, x: ecx.world.x, y: ecx.world.y, size: ecx.size, color: ecx.color, text };
+  putShape(shape);
+  pushUndo([{ id: shape.id, before: ecx.before, after: snap(shape) }]);
+}
+
+// ============================== images: picker, paste, drop ==============================
+
+const filePicker = document.getElementById("filePicker");
+filePicker.addEventListener("change", () => {
+  addFiles([...filePicker.files]);
+  filePicker.value = "";
+});
+
+async function addFiles(files, worldAt) {
+  const images = files.filter((f) => f.type.startsWith("image/"));
+  if (!images.length) return;
+  let offset = 0;
+  for (const file of images) {
+    try {
+      const ext = (file.type.split("/")[1] || "png").replace("jpeg", "jpg");
+      const id = `${uid()}.${ext}`;
+      const res = await fetch(`/uploads/${encodeURIComponent(id)}`, { method: "PUT", body: file });
+      if (!res.ok) throw new Error(`server said ${res.status}`);
+      const src = `/uploads/${encodeURIComponent(id)}`;
+
+      const dims = await imageDims(file);
+      const vw = window.innerWidth / camera.z, vh = window.innerHeight / camera.z;
+      const maxDim = Math.min(vw, vh) * 0.6;
+      const scale = Math.min(1, maxDim / Math.max(dims.w, dims.h));
+      const w = dims.w * scale, h = dims.h * scale;
+      const center = worldAt || toWorld(window.innerWidth / 2, window.innerHeight / 2);
+
+      const shape = {
+        id: uid(), type: "image", z: zCounter++,
+        x: center.x - w / 2 + offset, y: center.y - h / 2 + offset, w, h, src,
+      };
+      offset += 24 / camera.z;
+      putShape(shape);
+      pushUndo([{ id: shape.id, before: null, after: snap(shape) }]);
+      if (tool !== "select") setTool("select");
+      setSelected(shape.id);
+    } catch (err) {
+      toast(`Photo upload failed: ${err.message}`);
+    }
+  }
+}
+
+function imageDims(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { resolve({ w: img.naturalWidth, h: img.naturalHeight }); URL.revokeObjectURL(url); };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("couldn't read image")); };
+    img.src = url;
+  });
+}
+
+window.addEventListener("paste", (e) => {
+  if (editorContext) return;
+  const files = [...(e.clipboardData?.items || [])]
+    .filter((i) => i.kind === "file")
+    .map((i) => i.getAsFile())
+    .filter(Boolean);
+  if (files.length) { addFiles(files); return; }
+  const text = e.clipboardData?.getData("text/plain");
+  if (text) {
+    const center = toWorld(window.innerWidth / 2, window.innerHeight / 2);
+    const shape = {
+      id: uid(), type: "text", z: zCounter++,
+      x: center.x, y: center.y, size: TEXT_SIZES[sizeKey] / camera.z, color, text,
+    };
+    putShape(shape);
+    pushUndo([{ id: shape.id, before: null, after: snap(shape) }]);
+  }
+});
+
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  const files = [...(e.dataTransfer?.files || [])];
+  if (files.length) addFiles(files, toWorld(e.clientX, e.clientY));
+});
+
+// ============================== UI ==============================
+
+const ICONS = {
+  select: '<svg viewBox="0 0 24 24"><path d="M5 3l14 9.3-6.2 1L15 20l-2.8 1.2-2.2-6.7L5 18z"/></svg>',
+  pan: '<svg viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3"/></svg>',
+  draw: '<svg viewBox="0 0 24 24"><path d="M17 3.5a2.6 2.6 0 1 1 3.7 3.7L7.5 20.4 3 21.5l1.1-4.5z"/></svg>',
+  erase: '<svg viewBox="0 0 24 24"><path d="M7 20.5l-3.9-3.9a1.4 1.4 0 0 1 0-2L13.4 4.3a2 2 0 0 1 2.8 0l3.6 3.6a2 2 0 0 1 0 2.8l-9.9 9.8zM21 20.5H7M5.5 12l6 6"/></svg>',
+  text: '<svg viewBox="0 0 24 24"><path d="M5 7V4h14v3M12 4v16M9 20h6"/></svg>',
+  photo: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.8" cy="9.5" r="1.6"/><path d="M3 17l5.2-5.2 4 4L15 13l6 5.5"/></svg>',
+  undo: '<svg viewBox="0 0 24 24"><path d="M4 8h10a6 6 0 1 1 0 12h-4M4 8l4-4M4 8l4 4"/></svg>',
+  redo: '<svg viewBox="0 0 24 24"><path d="M20 8H10a6 6 0 1 0 0 12h4M20 8l-4-4M20 8l-4 4"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13.5h9l1-13.5M10 11v6M14 11v6"/></svg>',
+  dup: '<svg viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V5.5a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3"/></svg>',
+  zoomOut: '<svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>',
+  zoomIn: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  fit: '<svg viewBox="0 0 24 24"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></svg>',
+  hand: '<svg viewBox="0 0 24 24"><path d="M4 7h12M12 3l4 4-4 4M20 17H8M12 13l-4 4 4 4"/></svg>',
+};
+
+const dock = document.getElementById("dock");
+const stylePanel = document.getElementById("stylePanel");
+const bottomBar = document.getElementById("bottomBar");
+const toastEl = document.getElementById("toast");
+
+function mkBtn(icon, title, onClick, id) {
+  const b = document.createElement("button");
+  b.className = "btn";
+  b.innerHTML = ICONS[icon] || icon;
+  b.title = title;
+  if (id) b.id = id;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+// --- tool dock ---
+const TOOLS = [
+  ["select", "Select (V)"],
+  ["pan", "Pan (P)"],
+  ["draw", "Draw (D)"],
+  ["erase", "Eraser (E)"],
+  ["text", "Text (T)"],
+];
+const toolBtns = {};
+for (const [t, title] of TOOLS) {
+  toolBtns[t] = mkBtn(t === "erase" ? "erase" : t, title, () => setTool(t));
+  dock.appendChild(toolBtns[t]);
+}
+
+function setTool(t) {
+  tool = t;
+  if (t !== "select") setSelected(null);
+  for (const [k, b] of Object.entries(toolBtns)) b.classList.toggle("active", k === tool);
+  canvas.style.cursor = { select: "default", pan: "grab", draw: "crosshair", erase: "cell", text: "text" }[t];
+}
+
+// --- style panel ---
+const colorSection = document.getElementById("colorSection");
+const sizeSection = document.getElementById("sizeSection");
+for (const c of COLORS) {
+  const el = document.createElement("div");
+  el.className = "swatch" + (c === color ? " active" : "");
+  el.style.background = c;
+  el.addEventListener("click", () => {
+    color = c;
+    colorSection.querySelectorAll(".swatch").forEach((s) => s.classList.remove("active"));
+    el.classList.add("active");
+    applyStyleToSelection();
+  });
+  colorSection.appendChild(el);
+}
+for (const k of Object.keys(SIZES)) {
+  const el = document.createElement("button");
+  el.className = "sizebtn" + (k === sizeKey ? " active" : "");
+  el.textContent = k;
+  el.addEventListener("click", () => {
+    sizeKey = k;
+    sizeSection.querySelectorAll(".sizebtn").forEach((s) => s.classList.remove("active"));
+    el.classList.add("active");
+  });
+  sizeSection.appendChild(el);
+}
+
+function applyStyleToSelection() {
+  const sel = selectedId && shapes.get(selectedId);
+  if (!sel || !("color" in sel)) return;
+  const before = snap(sel);
+  const after = { ...sel, color };
+  putShape(after);
+  pushUndo([{ id: sel.id, before, after: snap(after) }]);
+}
+
+// --- bottom bar ---
+const zoomLabel = document.createElement("div");
+zoomLabel.id = "zoomLabel";
+zoomLabel.title = "Reset zoom";
+zoomLabel.addEventListener("click", () => {
+  camera.z = 1; dirty = true; updateZoomLabel();
+});
+
+const status = document.createElement("div");
+status.id = "status";
+status.innerHTML = '<div id="statusDot"></div><span id="statusText"></span>';
+
+const sep = () => {
+  const d = document.createElement("div");
+  d.className = "barsep";
+  return d;
+};
+
+const undoBtn = mkBtn("undo", "Undo", undo);
+const redoBtn = mkBtn("redo", "Redo", redo);
+const delBtn = mkBtn("trash", "Delete selection", deleteSelection);
+const dupBtn = mkBtn("dup", "Duplicate selection", duplicateSelection);
+const photoBtn = mkBtn("photo", "Add photo", () => filePicker.click());
+const clearBtn = mkBtn(
+  '<span style="font-size:13px;font-weight:700;padding:0 2px">Clear</span>',
+  "Clear canvas",
+  clearCanvas
+);
+clearBtn.style.width = "auto";
+clearBtn.style.padding = "0 10px";
+const handBtn = mkBtn("hand", "Swap left/right-handed layout", toggleHanded);
+
+bottomBar.append(
+  mkBtn("zoomOut", "Zoom out", () => zoomAt(innerWidth / 2, innerHeight / 2, 1 / 1.25)),
+  zoomLabel,
+  mkBtn("zoomIn", "Zoom in", () => zoomAt(innerWidth / 2, innerHeight / 2, 1.25)),
+  mkBtn("fit", "Zoom to fit", zoomToFit),
+  sep(),
+  undoBtn, redoBtn,
+  sep(),
+  photoBtn, dupBtn, delBtn, clearBtn,
+  sep(),
+  handBtn,
+  status
+);
+
+function updateZoomLabel() {
+  zoomLabel.textContent = Math.round(camera.z * 100) + "%";
+}
+updateZoomLabel();
+
+function updateBar() {
+  undoBtn.disabled = !undoStack.length;
+  redoBtn.disabled = !redoStack.length;
+  delBtn.disabled = !selectedId;
+  dupBtn.disabled = !selectedId;
+}
+updateBar();
+
+function deleteSelection() {
+  const sel = selectedId && shapes.get(selectedId);
+  if (!sel) return;
+  const before = snap(sel);
+  delShape(sel.id);
+  pushUndo([{ id: sel.id, before, after: null }]);
+}
+
+function duplicateSelection() {
+  const sel = selectedId && shapes.get(selectedId);
+  if (!sel) return;
+  const copy = translateShape(sel, 24 / camera.z, 24 / camera.z);
+  copy.id = uid();
+  copy.z = zCounter++;
+  putShape(copy);
+  pushUndo([{ id: copy.id, before: null, after: snap(copy) }]);
+  setSelected(copy.id);
+}
+
+function clearCanvas() {
+  if (!shapes.size) return;
+  if (!confirm("Clear the whole canvas for everyone?")) return;
+  const entries = [];
+  const ops = [];
+  for (const s of shapes.values()) {
+    entries.push({ id: s.id, before: snap(s), after: null });
+    ops.push({ op: "del", id: s.id });
+  }
+  shapes.clear();
+  setSelected(null);
+  sendOps(ops);
+  pushUndo(entries);
+  dirty = true;
+}
+
+function setStatus(on) {
+  document.getElementById("statusDot")?.classList.toggle("on", on);
+  if (!on) document.getElementById("statusText").textContent = "reconnecting";
+}
+function setOnline(n) {
+  document.getElementById("statusText").textContent = n > 1 ? `${n} devices` : "";
+}
+
+function toast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add("show");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => toastEl.classList.remove("show"), 2600);
+}
+
+// ============================== panel layout: drag, resize, handedness ==============================
+
+const PREFS_KEY = "sketchpad-ui-v3";
+let prefs = { handed: "right", panels: {} };
+try { prefs = { ...prefs, ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") }; } catch {}
+
+const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+
+function defaultLayout() {
+  const W = window.innerWidth, H = window.innerHeight;
+  const right = prefs.handed === "right";
+  const barH = bottomBar.offsetHeight + 24;
+  const dockW = dock.offsetWidth || 56;
+  const dockH = dock.offsetHeight || 260;
+  const spW = stylePanel.offsetWidth || 168;
+  const spH = stylePanel.offsetHeight || 200;
+  return {
+    dock: {
+      x: right ? W - dockW - 12 : 12,
+      y: H - dockH - barH - 12,
+    },
+    stylePanel: {
+      x: right ? W - spW - 12 : 12,
+      y: Math.max(12, H - dockH - barH - spH - 24),
+      w: spW,
+    },
+  };
+}
+
+function applyLayout() {
+  if (prefs.panels.stylePanel?.w) stylePanel.style.width = prefs.panels.stylePanel.w + "px";
+  const def = defaultLayout();
+  for (const key of ["dock", "stylePanel"]) {
+    const el = key === "dock" ? dock : stylePanel;
+    const p = prefs.panels[key] || def[key];
+    el.style.left = p.x + "px";
+    el.style.top = p.y + "px";
+  }
+  clampPanels();
+}
+
+function clampPanels() {
+  for (const el of [dock, stylePanel]) {
+    const r = el.getBoundingClientRect();
+    const x = Math.min(Math.max(0, r.left), Math.max(0, window.innerWidth - r.width));
+    const y = Math.min(Math.max(0, r.top), Math.max(0, window.innerHeight - r.height));
+    el.style.left = x + "px";
+    el.style.top = y + "px";
+  }
+}
+
+// dragging via grips
+for (const grip of document.querySelectorAll(".grip")) {
+  const key = grip.dataset.drag;
+  const el = key === "dock" ? dock : stylePanel;
+  grip.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    try { grip.setPointerCapture(e.pointerId); } catch {}
+    const r = el.getBoundingClientRect();
+    const off = { x: e.clientX - r.left, y: e.clientY - r.top };
+    const move = (ev) => {
+      el.style.left = ev.clientX - off.x + "px";
+      el.style.top = ev.clientY - off.y + "px";
+    };
+    const up = (ev) => {
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", up);
+      clampPanels();
+      const rr = el.getBoundingClientRect();
+      prefs.panels[key] = { ...(prefs.panels[key] || {}), x: rr.left, y: rr.top };
+      savePrefs();
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", up);
+  });
+}
+
+// style panel resize (corner handle)
+const resizeHandle = document.getElementById("resizeHandle");
+resizeHandle.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  e.stopPropagation();
+  try { resizeHandle.setPointerCapture(e.pointerId); } catch {}
+  const startW = stylePanel.getBoundingClientRect().width;
+  const startX = e.clientX;
+  const move = (ev) => {
+    const w = Math.min(336, Math.max(56, startW + (ev.clientX - startX)));
+    stylePanel.style.width = w + "px";
+  };
+  const up = () => {
+    resizeHandle.removeEventListener("pointermove", move);
+    resizeHandle.removeEventListener("pointerup", up);
+    clampPanels();
+    const rr = stylePanel.getBoundingClientRect();
+    prefs.panels.stylePanel = { ...(prefs.panels.stylePanel || {}), w: rr.width, x: rr.left, y: rr.top };
+    savePrefs();
+  };
+  resizeHandle.addEventListener("pointermove", move);
+  resizeHandle.addEventListener("pointerup", up);
+});
+
+function toggleHanded() {
+  prefs.handed = prefs.handed === "right" ? "left" : "right";
+  // mirror any custom positions across the vertical axis
+  for (const key of ["dock", "stylePanel"]) {
+    if (prefs.panels[key]) {
+      const el = key === "dock" ? dock : stylePanel;
+      const r = el.getBoundingClientRect();
+      prefs.panels[key].x = window.innerWidth - r.left - r.width;
+    }
+  }
+  savePrefs();
+  applyLayout();
+  toast(prefs.handed === "right" ? "Right-handed layout" : "Left-handed layout");
+}
+
+// ============================== keyboard ==============================
+
+window.addEventListener("keydown", (e) => {
+  if (editorContext) return;
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.key.toLowerCase() === "z") {
+    e.preventDefault();
+    e.shiftKey ? redo() : undo();
+  } else if (!mod && (e.key === "Delete" || e.key === "Backspace")) {
+    deleteSelection();
+  } else if (mod && e.key.toLowerCase() === "d") {
+    e.preventDefault();
+    duplicateSelection();
+  } else if (!mod) {
+    const map = { v: "select", p: "pan", d: "draw", e: "erase", t: "text" };
+    if (map[e.key.toLowerCase()]) setTool(map[e.key.toLowerCase()]);
+  }
+});
+
+// ============================== boot ==============================
+
+setTool("draw");
+applyLayout();
+connect();
+
+// agent access: window.sk exposes the store and camera
+window.sk = {
+  shapes, camera, zoomToFit,
+  setTool, putShape, delShape,
+  get tool() { return tool; },
+};
