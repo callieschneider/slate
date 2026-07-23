@@ -90,6 +90,7 @@ const camera = { x: 0, y: 0, z: 1 };
 let ws = null;
 let wsOpen = false;
 let reconnectDelay = 800;
+let initSeen = false;
 const outbox = [];
 
 function connect() {
@@ -124,6 +125,16 @@ function connect() {
         zCounter = Math.max(zCounter, (s.z || 0) + 1);
       }
       dirty = true;
+      // Dashboard-style boards open in interaction mode (pan): taps hit
+      // controls, drags navigate, nothing inks by accident. Drawing boards
+      // open with the pen ready. Only on first load, never on reconnect.
+      if (!initSeen) {
+        initSeen = true;
+        const interactive = [...shapes.values()].filter((s) =>
+          ["button", "slider", "choice", "toggle", "field", "embed"].includes(s.type)
+        ).length;
+        setTool(interactive >= 3 ? "pan" : "draw");
+      }
     } else if (msg.t === "ops") {
       for (const op of msg.ops) {
         if (op.op === "put") {
@@ -1273,7 +1284,10 @@ function endGesture(e) {
 }
 
 // "Clear area" buttons wipe user content (ink/text/images) inside a target
-// zone, leaving all dashboard controls intact. Undoable.
+// zone, leaving all dashboard chrome intact. Undoable.
+// A shape is only cleared when it lives MOSTLY inside the zone (>=60% of its
+// area) — a board-wide skin background that merely overlaps the zone is
+// untouchable, as is anything marked chrome:'skin'.
 function clearZoneArea(btn) {
   const zone = btn.zoneId && shapes.get(btn.zoneId);
   if (!zone) return;
@@ -1282,15 +1296,21 @@ function clearZoneArea(btn) {
   const ops = [];
   for (const s of [...shapes.values()]) {
     if (!["stroke", "text", "image"].includes(s.type)) continue;
+    if (s.chrome === "skin") continue;
     const b = getBBox(s);
-    const overlaps = b.x < zb.x + zb.w && b.x + b.w > zb.x && b.y < zb.y + zb.h && b.y + b.h > zb.y;
-    if (!overlaps) continue;
+    const ix = Math.max(0, Math.min(b.x + b.w, zb.x + zb.w) - Math.max(b.x, zb.x));
+    const iy = Math.max(0, Math.min(b.y + b.h, zb.y + zb.h) - Math.max(b.y, zb.y));
+    const containment = (ix * iy) / Math.max(b.w * b.h, 1e-6);
+    if (containment < 0.6) continue;
     entries.push({ id: s.id, before: snap(s), after: null });
     ops.push({ op: "del", id: s.id });
     shapes.delete(s.id);
     if (selectedId === s.id) setSelected(null);
   }
-  if (!ops.length) return;
+  if (!ops.length) {
+    toast("Nothing to clear");
+    return;
+  }
   sendOps(ops);
   pushUndo(entries);
   dirty = true;
