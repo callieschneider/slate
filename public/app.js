@@ -269,7 +269,7 @@ function getBBox(s) {
     const r = maxW / 2;
     return { x: minX - r, y: minY - r, w: maxX - minX + maxW, h: maxY - minY + maxW };
   }
-  if (["image", "button", "slider", "field", "link", "zone"].includes(s.type))
+  if (["image", "button", "slider", "field", "link", "zone", "card", "choice", "toggle"].includes(s.type))
     return { x: s.x, y: s.y, w: s.w, h: s.h };
   if (s.type === "text") {
     const m = textMetrics(s);
@@ -290,7 +290,7 @@ function distToSegment(p, a, b) {
 function hitShape(pt, pad, { includeZones = false } = {}) {
   const ordered = [...shapes.values()].sort((a, b) => (b.z || 0) - (a.z || 0));
   for (const s of ordered) {
-    if (s.type === "zone" && !includeZones) continue; // zones are draw-through
+    if ((s.type === "zone" || s.type === "card") && !includeZones) continue; // containers are draw-through
     if (s.type === "stroke") {
       const b = getBBox(s);
       if (pt.x < b.x - pad || pt.x > b.x + b.w + pad || pt.y < b.y - pad || pt.y > b.y + b.h + pad) continue;
@@ -325,6 +325,16 @@ function rr(x, y, w, h, r) {
   ctx.beginPath();
   if (ctx.roundRect) ctx.roundRect(x, y, w, h, r);
   else ctx.rect(x, y, w, h);
+}
+
+// segmented-control geometry, shared by renderer and hit testing
+function choicePills(s) {
+  const n = (s.options || []).length || 1;
+  const gap = Math.min(10, s.h * 0.1);
+  const py = s.y + s.h * 0.4;
+  const ph = s.h * 0.6;
+  const pw = (s.w - gap * (n - 1)) / n;
+  return { n, gap, py, ph, pw };
 }
 
 const imageCache = new Map(); // src -> {img, ready, bitmap}
@@ -545,6 +555,67 @@ function render() {
       ctx.font = `700 ${s.labelSize || 17}px ${FONT}`;
       ctx.textBaseline = "bottom";
       ctx.fillText((s.label || "").toUpperCase(), s.x + 6, s.y - 8);
+    } else if (s.type === "card") {
+      ctx.save();
+      ctx.shadowColor = theme === "dark" ? "rgba(0,0,0,0.5)" : "rgba(20,20,40,0.10)";
+      ctx.shadowBlur = 26;
+      ctx.shadowOffsetY = 8;
+      rr(s.x, s.y, s.w, s.h, 24);
+      ctx.fillStyle = theme === "dark" ? "#1e1e25" : "#ffffff";
+      ctx.fill();
+      ctx.restore();
+      ctx.strokeStyle = theme === "dark" ? "rgba(255,255,255,0.08)" : "#e6e6ec";
+      ctx.lineWidth = 1.5;
+      rr(s.x, s.y, s.w, s.h, 24);
+      ctx.stroke();
+      if (s.label) {
+        if (s.accent) {
+          ctx.fillStyle = s.accent;
+          ctx.beginPath();
+          ctx.arc(s.x + 36, s.y + 42, 6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = ink("#8a8a94");
+        ctx.font = `700 15px ${FONT}`;
+        ctx.textBaseline = "middle";
+        let lx = s.x + (s.accent ? 54 : 32);
+        ctx.fillText(s.label.toUpperCase(), lx, s.y + 42);
+      }
+    } else if (s.type === "choice") {
+      ctx.fillStyle = ink("#3c3c46");
+      ctx.font = `600 ${s.h * 0.24}px ${FONT}`;
+      ctx.textBaseline = "top";
+      ctx.fillText(s.label || "", s.x, s.y);
+      const { gap, py, ph, pw } = choicePills(s);
+      ctx.font = `600 ${ph * 0.4}px ${FONT}`;
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "center";
+      (s.options || []).forEach((opt, i) => {
+        const px = s.x + i * (pw + gap);
+        rr(px, py, pw, ph, ph * 0.28);
+        const selected = opt === s.value;
+        ctx.fillStyle = selected
+          ? s.color || "#1a6ee0"
+          : theme === "dark" ? "#2c2c35" : "#ececf1";
+        ctx.fill();
+        ctx.fillStyle = selected ? "#ffffff" : ink("#3c3c46");
+        ctx.fillText(opt, px + pw / 2, py + ph / 2 + ph * 0.02);
+      });
+      ctx.textAlign = "start";
+    } else if (s.type === "toggle") {
+      const th = s.h, tw = th * 1.75;
+      rr(s.x, s.y, tw, th, th / 2);
+      ctx.fillStyle = s.value ? s.color || "#34c759" : theme === "dark" ? "#3a3a44" : "#d9d9e0";
+      ctx.fill();
+      ctx.beginPath();
+      const kx = s.value ? s.x + tw - th / 2 : s.x + th / 2;
+      ctx.arc(kx, s.y + th / 2, th * 0.42, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+      ctx.fillStyle = ink("#3c3c46");
+      ctx.font = `500 ${th * 0.55}px ${FONT}`;
+      ctx.textBaseline = "middle";
+      ctx.fillText(s.label || "", s.x + tw + th * 0.4, s.y + th / 2);
     }
   }
 
@@ -600,7 +671,7 @@ function scaleShape(orig, anchor, s) {
   const sc = (v, a) => a + (v - a) * s;
   if (out.type === "stroke") {
     out.pts = orig.pts.map(([x, y, w]) => [sc(x, anchor.x), sc(y, anchor.y), w * s]);
-  } else if (["image", "button", "slider", "field", "link", "zone"].includes(out.type)) {
+  } else if (["image", "button", "slider", "field", "link", "zone", "card", "choice", "toggle"].includes(out.type)) {
     out.x = sc(orig.x, anchor.x);
     out.y = sc(orig.y, anchor.y);
     out.w = orig.w * s;
@@ -713,19 +784,15 @@ canvas.addEventListener("pointerdown", (e) => {
     diag("drop", e, { why: "tool-not-allowed" });
     return;
   }
-  // single touch right after the pen lifted = almost always the resting palm
-  // between letters. It may become a pinch partner but must not ink.
-  if (e.pointerType === "touch" && performance.now() - lastPenUp < PEN_QUIET_MS) {
-    diag("drop", e, { why: "pen-quiet-window" });
-    return;
-  }
 
   const world = toWorld(e.clientX, e.clientY);
 
-  // interactive shapes work with any inking/nav tool (select still moves them)
+  // Interactive shapes work with any inking/nav tool (select still moves
+  // them) — and they stay tappable even inside the post-pen quiet window,
+  // so "write then immediately tap Submit with a finger" always works.
   if (tool !== "select" && tool !== "erase") {
     const hb = hitShape(world, 0);
-    if (hb && (hb.type === "button" || hb.type === "link" || hb.type === "field")) {
+    if (hb && ["button", "link", "field", "choice", "toggle"].includes(hb.type)) {
       gesture = { type: "press", pointerId: e.pointerId, shape: hb, cancelOnPinch: e.pointerType === "touch" };
       if (hb.type === "button") pressedButtonId = hb.id;
       dirty = true;
@@ -739,6 +806,13 @@ canvas.addEventListener("pointerdown", (e) => {
       setSliderValue(hb, world.x);
       return;
     }
+  }
+
+  // single touch right after the pen lifted = almost always the resting palm
+  // between letters. It may become a pinch partner but must not ink.
+  if (e.pointerType === "touch" && performance.now() - lastPenUp < PEN_QUIET_MS) {
+    diag("drop", e, { why: "pen-quiet-window" });
+    return;
   }
 
   if (tool === "draw") {
@@ -931,12 +1005,38 @@ function endGesture(e) {
       world.x >= b.x && world.x <= b.x + b.w && world.y >= b.y && world.y <= b.y + b.h;
     if (inside) {
       if (g.shape.type === "button") {
-        sendRaw({ t: "event", kind: "button", shapeId: g.shape.id, label: g.shape.label || "" });
-        toast(`Sent: ${g.shape.label || "button"}`);
+        if (g.shape.action === "clear-zone") {
+          clearZoneArea(g.shape);
+        } else {
+          sendRaw({ t: "event", kind: "button", shapeId: g.shape.id, label: g.shape.label || "" });
+          toast(`Sent: ${g.shape.label || "button"}`);
+        }
       } else if (g.shape.type === "link") {
         window.open(g.shape.url, "_blank");
       } else if (g.shape.type === "field") {
         openFieldEditor(g.shape.id);
+      } else if (g.shape.type === "choice") {
+        const live = shapes.get(g.shape.id) || g.shape;
+        const { n, gap, py, ph, pw } = choicePills(live);
+        if (world.y >= py && world.y <= py + ph) {
+          const idx = Math.floor((world.x - live.x) / (pw + gap));
+          if (idx >= 0 && idx < n) {
+            const before = snap(live);
+            const after = { ...live, value: live.options[idx] };
+            putShape(after);
+            pushUndo([{ id: after.id, before, after: snap(after) }]);
+            sendRaw({ t: "event", kind: "choice", shapeId: after.id, label: after.label || "", value: after.value });
+            toast(`${after.label || "Choice"}: ${after.value}`);
+          }
+        }
+      } else if (g.shape.type === "toggle") {
+        const live = shapes.get(g.shape.id) || g.shape;
+        const before = snap(live);
+        const after = { ...live, value: !live.value };
+        putShape(after);
+        pushUndo([{ id: after.id, before, after: snap(after) }]);
+        sendRaw({ t: "event", kind: "toggle", shapeId: after.id, label: after.label || "", value: after.value });
+        toast(`${after.label || "Toggle"}: ${after.value ? "on" : "off"}`);
       }
     }
   } else if (g.type === "slide") {
@@ -951,6 +1051,31 @@ function endGesture(e) {
       toast(`${after.label || "Slider"}: ${after.value}`);
     }
   }
+}
+
+// "Clear area" buttons wipe user content (ink/text/images) inside a target
+// zone, leaving all dashboard controls intact. Undoable.
+function clearZoneArea(btn) {
+  const zone = btn.zoneId && shapes.get(btn.zoneId);
+  if (!zone) return;
+  const zb = getBBox(zone);
+  const entries = [];
+  const ops = [];
+  for (const s of [...shapes.values()]) {
+    if (!["stroke", "text", "image"].includes(s.type)) continue;
+    const b = getBBox(s);
+    const overlaps = b.x < zb.x + zb.w && b.x + b.w > zb.x && b.y < zb.y + zb.h && b.y + b.h > zb.y;
+    if (!overlaps) continue;
+    entries.push({ id: s.id, before: snap(s), after: null });
+    ops.push({ op: "del", id: s.id });
+    shapes.delete(s.id);
+    if (selectedId === s.id) setSelected(null);
+  }
+  if (!ops.length) return;
+  sendOps(ops);
+  pushUndo(entries);
+  dirty = true;
+  toast(`Cleared ${ops.length} item${ops.length > 1 ? "s" : ""}`);
 }
 
 function setSliderValue(s, wx) {
