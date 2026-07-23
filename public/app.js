@@ -6,8 +6,8 @@
 const COLORS = ["#1d1d21", "#e0322f", "#1a6ee0", "#149a4c", "#f5a11a", "#8e44e8"];
 const SIZES = { S: 3, M: 6, L: 12, XL: 22 }; // brush size in screen px at current zoom
 const TEXT_SIZES = { S: 16, M: 24, L: 40, XL: 64 };
-const MIN_ZOOM = 0.05;
-const MAX_ZOOM = 8;
+const MIN_ZOOM = 0.001; // effectively infinite zoom out
+const MAX_ZOOM = 64;    // and in
 const UNDO_MAX = 60;
 
 const canvas = document.getElementById("canvas");
@@ -33,9 +33,7 @@ function diag(kind, e, extra) {
   // anomalies phone home so any agent can read them via GET /api/events
   const phoneHome =
     kind === "drop" || kind === "cancel" || kind === "pen-preempt" ||
-    kind === "palm-evict" || kind === "doc-down" || kind === "raw-touch" ||
-    kind === "hello" || kind === "stroke-start" ||
-    ((kind === "down" || kind === "up") && entry.pt === "pen");
+    kind === "palm-evict" || kind === "doc-down" || kind === "hello";
   if (phoneHome) {
     try { sendRaw({ t: "event", kind: "diag", diag: entry }); } catch {}
   }
@@ -549,6 +547,12 @@ function allowedForTool(e) {
 canvas.addEventListener("pointerdown", (e) => {
   diag("down", e, { p: +e.pressure.toFixed(2) });
   e.preventDefault();
+  // dismissing an open menu must never leave ink
+  if (typeof convMenu !== "undefined" && convMenu.classList.contains("open")) {
+    convMenu.classList.remove("open");
+    diag("drop", e, { why: "menu-dismiss" });
+    return;
+  }
   if (e.pointerType === "mouse") {
     try { canvas.setPointerCapture(e.pointerId); } catch {}
   }
@@ -1255,9 +1259,10 @@ function duplicateSelection() {
   setSelected(copy.id);
 }
 
-function clearCanvas() {
+async function clearCanvas() {
   if (!shapes.size) return;
-  if (!confirm("Clear the whole canvas for everyone?")) return;
+  const ok = await showModal({ title: "Clear the whole board for everyone?", okLabel: "Clear" });
+  if (!ok) return;
   const entries = [];
   const ops = [];
   for (const s of shapes.values()) {
@@ -1438,19 +1443,52 @@ function toggleHanded() {
   toast(prefs.handed === "right" ? "Right-handed layout" : "Left-handed layout");
 }
 
-// ============================== sidebar: conversations & boards ==============================
+// ============================== modal (confirm/prompt — window.confirm is
+// silently suppressed in iOS home-screen apps) ==============================
 
-const sidebar = document.getElementById("sidebar");
-const boardNameEl = document.getElementById("boardName");
-document.getElementById("sidebarToggle").addEventListener("click", () => {
-  sidebar.classList.toggle("open");
-});
-canvas.addEventListener("pointerdown", () => sidebar.classList.remove("open"), true);
+const modalOverlay = document.getElementById("modalOverlay");
+const modalTitle = document.getElementById("modalTitle");
+const modalInput = document.getElementById("modalInput");
+const modalOk = document.getElementById("modalOk");
+const modalCancel = document.getElementById("modalCancel");
+
+function showModal({ title, input = false, value = "", okLabel = "OK" }) {
+  return new Promise((resolve) => {
+    modalTitle.textContent = title;
+    modalInput.style.display = input ? "block" : "none";
+    modalInput.value = value;
+    modalOk.textContent = okLabel;
+    modalOverlay.classList.add("open");
+    if (input) setTimeout(() => modalInput.focus(), 60);
+    const done = (result) => {
+      modalOverlay.classList.remove("open");
+      modalOk.onclick = modalCancel.onclick = modalOverlay.onclick = null;
+      modalInput.onkeydown = null;
+      resolve(result);
+    };
+    modalOk.onclick = () => done(input ? modalInput.value.trim() || null : true);
+    modalCancel.onclick = () => done(null);
+    modalOverlay.onclick = (e) => {
+      if (e.target === modalOverlay) done(null);
+    };
+    modalInput.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") modalOk.click();
+      if (e.key === "Escape") done(null);
+    };
+  });
+}
+
+// ============================== board bar: conversations & boards ==============================
+
+const boardBar = document.getElementById("boardBar");
+const convBtn = document.getElementById("convBtn");
+const boardTabs = document.getElementById("boardTabs");
+const addBoardBtn = document.getElementById("addBoardBtn");
+const convMenu = document.getElementById("convMenu");
 
 const goTo = (conv, board) => {
-  location.hash = `${conv}/${board}`;
-  // hashchange listener reloads, but only if the hash actually changed
-  if (parseRoom().conv === ROOM.conv && parseRoom().board === ROOM.board) sidebar.classList.remove("open");
+  location.hash = `${conv}/${board}`; // hashchange reloads into the new room
 };
 
 async function api(pathname, body) {
@@ -1463,62 +1501,78 @@ async function api(pathname, body) {
   return res.json();
 }
 
-async function loadSidebar() {
-  let reg;
+let registryCache = { conversations: [] };
+
+async function loadBoardBar() {
   try {
-    reg = await api("/api/registry");
+    registryCache = await api("/api/registry");
   } catch {
     return;
   }
-  sidebar.innerHTML = "<h1>Sketchpad</h1>";
-  let currentConvName = ROOM.conv, currentBoardName = ROOM.board;
-
-  for (const conv of reg.conversations) {
-    const row = document.createElement("div");
-    row.className = "convRow";
-    const label = document.createElement("span");
-    label.textContent = conv.name;
-    const add = document.createElement("button");
-    add.className = "miniAdd";
-    add.textContent = "+";
-    add.title = "New board in " + conv.name;
-    add.addEventListener("click", async () => {
-      const name = prompt("New board name:");
-      if (!name) return;
-      const b = await api("/api/boards", { conversation: conv.id, name });
-      goTo(conv.id, b.id);
-    });
-    row.append(label, add);
-    sidebar.appendChild(row);
-
-    for (const board of conv.boards) {
-      const item = document.createElement("div");
-      item.className = "boardItem";
-      item.textContent = board.name;
-      if (conv.id === ROOM.conv && board.id === ROOM.board) {
-        item.classList.add("active");
-        currentConvName = conv.name;
-        currentBoardName = board.name;
-      }
-      item.addEventListener("click", () => goTo(conv.id, board.id));
-      sidebar.appendChild(item);
-    }
+  const conv =
+    registryCache.conversations.find((c) => c.id === ROOM.conv) ||
+    { id: ROOM.conv, name: ROOM.conv, boards: [{ id: ROOM.board, name: ROOM.board }] };
+  convBtn.textContent = conv.name + " \u25BE";
+  boardTabs.innerHTML = "";
+  for (const b of conv.boards) {
+    const t = document.createElement("button");
+    t.className = "tab" + (b.id === ROOM.board ? " active" : "");
+    t.textContent = b.name;
+    t.addEventListener("click", () => goTo(conv.id, b.id));
+    boardTabs.appendChild(t);
   }
+}
+loadBoardBar();
 
-  const newConv = document.createElement("button");
-  newConv.id = "newConvBtn";
-  newConv.textContent = "+ New conversation";
-  newConv.addEventListener("click", async () => {
-    const name = prompt("New conversation name (usually a project):");
+addBoardBtn.addEventListener("click", async () => {
+  const name = await showModal({ title: "New board name", input: true, okLabel: "Create" });
+  if (!name) return;
+  const b = await api("/api/boards", { conversation: ROOM.conv, name });
+  goTo(ROOM.conv, b.id);
+});
+
+convBtn.addEventListener("click", () => {
+  if (convMenu.classList.contains("open")) {
+    convMenu.classList.remove("open");
+    return;
+  }
+  convMenu.innerHTML = "";
+  for (const c of registryCache.conversations) {
+    const item = document.createElement("div");
+    item.className = "menuItem" + (c.id === ROOM.conv ? " active" : "");
+    item.textContent = c.name;
+    item.addEventListener("click", () => {
+      convMenu.classList.remove("open");
+      if (c.id !== ROOM.conv) goTo(c.id, c.boards[0]?.id || "main");
+    });
+    convMenu.appendChild(item);
+  }
+  const add = document.createElement("div");
+  add.className = "menuItem muted";
+  add.textContent = "+ New conversation";
+  add.addEventListener("click", async () => {
+    convMenu.classList.remove("open");
+    const name = await showModal({ title: "New conversation name", input: true, okLabel: "Create" });
     if (!name) return;
     const c = await api("/api/conversations", { name });
     goTo(c.id, "main");
   });
-  sidebar.appendChild(newConv);
+  convMenu.appendChild(add);
 
-  boardNameEl.textContent = `${currentConvName} / ${currentBoardName}`;
-}
-loadSidebar();
+  const r = boardBar.getBoundingClientRect();
+  convMenu.style.left = r.left + "px";
+  convMenu.style.top = r.bottom + 8 + "px";
+  convMenu.classList.add("open");
+});
+
+// page pinch-zoom must never happen — the canvas has its own zoom
+document.addEventListener(
+  "touchmove",
+  (e) => {
+    if (e.touches.length > 1) e.preventDefault();
+  },
+  { passive: false }
+);
 
 // ============================== keyboard ==============================
 
