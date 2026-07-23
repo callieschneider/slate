@@ -6,8 +6,10 @@
 const COLORS = ["#1d1d21", "#e0322f", "#1a6ee0", "#149a4c", "#f5a11a", "#8e44e8"];
 const SIZES = { S: 3, M: 6, L: 12, XL: 22 }; // brush size in screen px at current zoom
 const TEXT_SIZES = { S: 16, M: 24, L: 40, XL: 64 };
-const MIN_ZOOM = 0.001; // effectively infinite zoom out
-const MAX_ZOOM = 64;    // and in
+// 10 orders of magnitude, and the default view (100%) sits in the middle:
+// 5 orders of zoom-out below you, 5 orders of zoom-in above you.
+const MIN_ZOOM = 1e-5;
+const MAX_ZOOM = 1e5;
 const UNDO_MAX = 60;
 
 const canvas = document.getElementById("canvas");
@@ -1228,7 +1230,9 @@ bottomBar.append(
 );
 
 function updateZoomLabel() {
-  zoomLabel.textContent = Math.round(camera.z * 100) + "%";
+  const pct = camera.z * 100;
+  zoomLabel.textContent =
+    pct >= 10 ? Math.round(pct) + "%" : pct.toPrecision(2).replace(/\.?0+$/, "") + "%";
 }
 updateZoomLabel();
 
