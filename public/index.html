@@ -339,6 +339,7 @@
     -webkit-tap-highlight-color: transparent;
   }
   .modalBtn.primary { background: var(--accent); color: #fff; }
+  .modalBtn.danger { background: #e0322f; color: #fff; }
 
   /* ---------- text editor overlay ---------- */
   #textEditor {
@@ -395,6 +396,7 @@
     <div id="modalTitle"></div>
     <input id="modalInput" autocapitalize="off" autocorrect="off" />
     <div id="modalBtns">
+      <button class="modalBtn danger" id="modalAlt" style="display:none; margin-right:auto;">Delete</button>
       <button class="modalBtn" id="modalCancel">Cancel</button>
       <button class="modalBtn primary" id="modalOk">OK</button>
     </div>
