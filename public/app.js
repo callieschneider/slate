@@ -64,6 +64,18 @@ let selectedId = null;
 let editingTextId = null;
 let pressedButtonId = null;
 let dirty = true;
+let theme = "light"; // set from prefs at boot
+
+// In dark mode, near-black ink and neutral grays remap so nothing vanishes.
+// Canonical colors stay in the shape data — this is render-time only.
+const INK_MAP_DARK = {
+  "#1d1d21": "#ececf1",
+  "#111111": "#ececf1",
+  "#3c3c46": "#d5d5dc",
+  "#6b6b74": "#a6a6b0",
+  "#8a8a94": "#95959f",
+};
+const ink = (c) => (theme === "dark" ? INK_MAP_DARK[c] || c : c);
 
 const camera = { x: 0, y: 0, z: 1 };
 
@@ -360,8 +372,8 @@ resizeCanvas();
 
 function drawStroke(s) {
   const pts = s.pts;
-  ctx.strokeStyle = s.color;
-  ctx.fillStyle = s.color;
+  ctx.strokeStyle = ink(s.color);
+  ctx.fillStyle = ink(s.color);
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   const minW = 0.5 / camera.z;
@@ -387,8 +399,8 @@ function paintSegments(s, fromIdx) {
     dpr * camera.z, 0, 0, dpr * camera.z,
     -camera.x * camera.z * dpr, -camera.y * camera.z * dpr
   );
-  ctx.strokeStyle = s.color;
-  ctx.fillStyle = s.color;
+  ctx.strokeStyle = ink(s.color);
+  ctx.fillStyle = ink(s.color);
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   const pts = s.pts;
@@ -414,7 +426,7 @@ function render() {
   dirty = false;
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = "#ffffff";
+  ctx.fillStyle = theme === "dark" ? "#17171b" : "#ffffff";
   ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
 
   ctx.setTransform(
@@ -434,7 +446,7 @@ function render() {
       }
     } else if (s.type === "text") {
       if (s.id === editingTextId) continue;
-      ctx.fillStyle = s.color;
+      ctx.fillStyle = ink(s.color);
       ctx.font = `500 ${s.size}px -apple-system, "SF Pro", "Segoe UI", sans-serif`;
       ctx.textBaseline = "top";
       ctx.textAlign = "start";
@@ -475,7 +487,7 @@ function render() {
     } else if (s.type === "slider") {
       const min = s.min ?? 0, max = s.max ?? 100, val = s.value ?? min;
       const t = (val - min) / (max - min || 1);
-      ctx.fillStyle = "#3c3c46";
+      ctx.fillStyle = ink("#3c3c46");
       ctx.font = `600 ${s.h * 0.3}px ${FONT}`;
       ctx.textBaseline = "top";
       ctx.textAlign = "start";
@@ -486,7 +498,7 @@ function render() {
       const pad = s.h * 0.22;
       const ty = s.y + s.h * 0.72, th = s.h * 0.14;
       rr(s.x + pad, ty - th / 2, s.w - pad * 2, th, th / 2);
-      ctx.fillStyle = "#d9d9e0";
+      ctx.fillStyle = theme === "dark" ? "#3a3a44" : "#d9d9e0";
       ctx.fill();
       const tx = s.x + pad + t * (s.w - pad * 2);
       rr(s.x + pad, ty - th / 2, tx - (s.x + pad), th, th / 2);
@@ -496,25 +508,25 @@ function render() {
       ctx.arc(tx, ty, s.h * 0.2, 0, Math.PI * 2);
       ctx.fillStyle = "#ffffff";
       ctx.fill();
-      ctx.strokeStyle = "#b9b9c4";
+      ctx.strokeStyle = theme === "dark" ? "#55555f" : "#b9b9c4";
       ctx.lineWidth = Math.max(1, s.h * 0.02);
       ctx.stroke();
     } else if (s.type === "field") {
       if (s.id === editingTextId) continue;
-      ctx.fillStyle = "#6b6b74";
+      ctx.fillStyle = ink("#6b6b74");
       ctx.font = `600 ${s.h * 0.22}px ${FONT}`;
       ctx.textBaseline = "bottom";
       ctx.fillText(s.label || "", s.x + s.h * 0.08, s.y - s.h * 0.06);
       rr(s.x, s.y, s.w, s.h, Math.min(12, s.h * 0.2));
-      ctx.fillStyle = "#ffffff";
+      ctx.fillStyle = theme === "dark" ? "#232329" : "#ffffff";
       ctx.fill();
-      ctx.strokeStyle = "#c9c9d4";
+      ctx.strokeStyle = theme === "dark" ? "#43434d" : "#c9c9d4";
       ctx.lineWidth = Math.max(1.5, s.h * 0.025);
       rr(s.x, s.y, s.w, s.h, Math.min(12, s.h * 0.2));
       ctx.stroke();
       ctx.textBaseline = "middle";
       if (s.value) {
-        ctx.fillStyle = "#1d1d21";
+        ctx.fillStyle = ink("#1d1d21");
         ctx.font = `500 ${s.h * 0.34}px ${FONT}`;
         ctx.fillText(s.value.split("\n")[0], s.x + s.h * 0.25, s.y + s.h / 2);
       } else {
@@ -523,13 +535,13 @@ function render() {
         ctx.fillText("Tap to type\u2026", s.x + s.h * 0.25, s.y + s.h / 2);
       }
     } else if (s.type === "zone") {
-      ctx.strokeStyle = "rgba(29,29,33,0.22)";
+      ctx.strokeStyle = theme === "dark" ? "rgba(255,255,255,0.28)" : "rgba(29,29,33,0.22)";
       ctx.lineWidth = 1.5 / camera.z < 1.5 ? 1.5 : 1.5 / camera.z;
       ctx.setLineDash([10, 7]);
       rr(s.x, s.y, s.w, s.h, 18);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = "#8a8a94";
+      ctx.fillStyle = ink("#8a8a94");
       ctx.font = `700 ${s.labelSize || 17}px ${FONT}`;
       ctx.textBaseline = "bottom";
       ctx.fillText((s.label || "").toUpperCase(), s.x + 6, s.y - 8);
@@ -1113,7 +1125,7 @@ function openTextEditor(id, worldPos) {
   textEditor.style.left = screen.x - 5 + "px";
   textEditor.style.top = screen.y - 4 + "px";
   textEditor.style.fontSize = size * camera.z + "px";
-  textEditor.style.color = col;
+  textEditor.style.color = ink(col);
   autosizeEditor();
   textEditor.focus();
 }
@@ -1149,7 +1161,7 @@ function openFieldEditor(id) {
   textEditor.style.width = shape.w * camera.z + "px";
   textEditor.style.height = shape.h * camera.z + "px";
   textEditor.style.fontSize = shape.h * 0.34 * camera.z + "px";
-  textEditor.style.color = "#1d1d21";
+  textEditor.style.color = ink("#1d1d21");
   textEditor.focus();
 }
 
@@ -1281,6 +1293,7 @@ const ICONS = {
   zoomIn: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
   fit: '<svg viewBox="0 0 24 24"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></svg>',
   hand: '<svg viewBox="0 0 24 24"><path d="M4 7h12M12 3l4 4-4 4M20 17H8M12 13l-4 4 4 4"/></svg>',
+  theme: '<svg viewBox="0 0 24 24"><path d="M20.6 14.7A8.7 8.7 0 0 1 9.3 3.4a8.7 8.7 0 1 0 11.3 11.3z"/></svg>',
 };
 
 const dock = document.getElementById("dock");
@@ -1386,6 +1399,20 @@ const clearBtn = mkBtn(
 clearBtn.style.width = "auto";
 clearBtn.style.padding = "0 10px";
 const handBtn = mkBtn("hand", "Swap left/right-handed layout", toggleHanded);
+const themeBtn = mkBtn("theme", "Toggle dark mode", toggleTheme);
+
+function applyTheme() {
+  document.body.classList.toggle("dark", theme === "dark");
+  themeBtn.classList.toggle("active", theme === "dark");
+  dirty = true;
+}
+
+function toggleTheme() {
+  theme = theme === "dark" ? "light" : "dark";
+  prefs.theme = theme;
+  savePrefs();
+  applyTheme();
+}
 
 bottomBar.append(
   mkBtn("zoomOut", "Zoom out", () => zoomAt(innerWidth / 2, innerHeight / 2, 1 / 1.25)),
@@ -1397,7 +1424,7 @@ bottomBar.append(
   sep(),
   photoBtn, dupBtn, delBtn, clearBtn,
   sep(),
-  handBtn,
+  themeBtn, handBtn,
   status
 );
 
@@ -1814,6 +1841,8 @@ window.addEventListener("keydown", (e) => {
 // ============================== boot ==============================
 
 setTool("draw");
+theme = prefs.theme || "light";
+applyTheme();
 applyLayout();
 connect();
 
