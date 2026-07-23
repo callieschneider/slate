@@ -87,6 +87,14 @@
     padding: 0 6px 8px;
     gap: 4px;
   }
+  #dock.horizontal {
+    flex-direction: row;
+    padding: 6px 10px 6px 0;
+  }
+  .panel.horizontal > .grip {
+    writing-mode: vertical-rl;
+    padding: 0 2px 0 8px;
+  }
 
   /* ---------- style panel ---------- */
   #stylePanel {
@@ -107,6 +115,25 @@
     background: rgba(255, 255, 255, 0.09);
     margin: 2px 4px;
   }
+  #stylePanel.horizontal {
+    display: flex;
+    align-items: center;
+    width: auto !important;
+    max-width: none;
+    padding: 6px 14px 6px 0;
+    gap: 2px;
+  }
+  #stylePanel.horizontal .section {
+    flex-wrap: nowrap;
+    padding: 0;
+  }
+  #stylePanel.horizontal .sep {
+    width: 1px;
+    height: 28px;
+    margin: 0 8px;
+    align-self: center;
+  }
+  #stylePanel.horizontal #resizeHandle { display: none; }
   .swatch {
     width: 32px;
     height: 32px;
