@@ -29,7 +29,14 @@ const TIMEOUT_MS = Number(opt("timeout-min", 0)) * 60_000;
 
 let since = Date.now();
 let got = 0;
+let polls = 0;
 const started = Date.now();
+
+// process.exit() discards buffered pipe writes — flush first, ALWAYS.
+function emit(line, code) {
+  process.stdout.write(line + "\n", () => process.exit(code));
+  setTimeout(() => process.exit(code), 500); // fallback if callback never fires
+}
 
 console.log(
   `[wait-for-input] watching ${BOARD || "all boards"}` +
@@ -46,17 +53,20 @@ for (;;) {
       if (e.kind !== "button") continue;
       if (BOARD && e.board !== BOARD) continue;
       if (SHAPES && !SHAPES.includes(e.shapeId)) continue;
-      console.log("INPUT_RECEIVED " + JSON.stringify(e));
       got++;
-      if (got >= COUNT) process.exit(0);
+      if (got >= COUNT) emit("INPUT_RECEIVED " + JSON.stringify(e), 0);
+      else console.log("INPUT_RECEIVED " + JSON.stringify(e));
     }
     since = now;
   } catch (err) {
     console.error("[wait-for-input] poll error:", err.message);
   }
   if (TIMEOUT_MS && Date.now() - started > TIMEOUT_MS) {
-    console.log("TIMEOUT waiting for input");
-    process.exit(2);
+    emit("TIMEOUT waiting for input", 2);
+  }
+  polls++;
+  if (polls % 40 === 0) {
+    console.log(`[wait-for-input] alive, ${Math.round((Date.now() - started) / 60000)}min elapsed`);
   }
   await new Promise((r) => setTimeout(r, 1500));
 }
