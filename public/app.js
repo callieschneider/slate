@@ -17,6 +17,14 @@ const dpr = Math.max(window.devicePixelRatio || 1, 1);
 const uid = () =>
   crypto.randomUUID ? crypto.randomUUID() : Date.now() + "-" + Math.random().toString(36).slice(2);
 
+// ---------- room routing: #conversation/board ----------
+function parseRoom() {
+  const parts = decodeURIComponent(location.hash.slice(1)).split("/").filter(Boolean);
+  return { conv: parts[0] || "sketchpad", board: parts[1] || "main" };
+}
+const ROOM = parseRoom();
+window.addEventListener("hashchange", () => location.reload());
+
 // ============================== state ==============================
 
 const shapes = new Map(); // id -> shape
@@ -27,6 +35,7 @@ let color = COLORS[0];
 let sizeKey = "M";
 let selectedId = null;
 let editingTextId = null;
+let pressedButtonId = null;
 let dirty = true;
 
 const camera = { x: 0, y: 0, z: 1 };
@@ -40,7 +49,9 @@ const outbox = [];
 
 function connect() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws = new WebSocket(
+    `${proto}://${location.host}/ws?room=${encodeURIComponent(ROOM.conv + "/" + ROOM.board)}`
+  );
   ws.onopen = () => {
     wsOpen = true;
     reconnectDelay = 800;
@@ -82,7 +93,11 @@ function connect() {
 }
 
 function sendOps(ops) {
-  const data = JSON.stringify({ t: "ops", ops });
+  sendRaw({ t: "ops", ops });
+}
+
+function sendRaw(msg) {
+  const data = JSON.stringify(msg);
   if (wsOpen) ws.send(data);
   else outbox.push(data);
 }
@@ -208,7 +223,7 @@ function getBBox(s) {
     const r = maxW / 2;
     return { x: minX - r, y: minY - r, w: maxX - minX + maxW, h: maxY - minY + maxW };
   }
-  if (s.type === "image") return { x: s.x, y: s.y, w: s.w, h: s.h };
+  if (s.type === "image" || s.type === "button") return { x: s.x, y: s.y, w: s.w, h: s.h };
   if (s.type === "text") {
     const m = textMetrics(s);
     return { x: s.x, y: s.y, w: m.w, h: m.h };
@@ -332,10 +347,28 @@ function render() {
       ctx.fillStyle = s.color;
       ctx.font = `500 ${s.size}px -apple-system, "SF Pro", "Segoe UI", sans-serif`;
       ctx.textBaseline = "top";
+      ctx.textAlign = "start";
       const lines = s.text.split("\n");
       for (let i = 0; i < lines.length; i++) {
         ctx.fillText(lines[i], s.x, s.y + i * s.size * 1.3 + s.size * 0.15);
       }
+    } else if (s.type === "button") {
+      const r = Math.min(14, s.h * 0.28);
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(s.x, s.y, s.w, s.h, r);
+      else ctx.rect(s.x, s.y, s.w, s.h);
+      ctx.fillStyle = s.color || "#1a6ee0";
+      ctx.fill();
+      if (s.id === pressedButtonId) {
+        ctx.fillStyle = "rgba(255,255,255,0.3)";
+        ctx.fill();
+      }
+      ctx.fillStyle = "#ffffff";
+      ctx.font = `600 ${s.h * 0.38}px -apple-system, "SF Pro", "Segoe UI", sans-serif`;
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "center";
+      ctx.fillText(s.label || "Button", s.x + s.w / 2, s.y + s.h / 2 + s.h * 0.02);
+      ctx.textAlign = "start";
     }
   }
 
@@ -391,7 +424,7 @@ function scaleShape(orig, anchor, s) {
   const sc = (v, a) => a + (v - a) * s;
   if (out.type === "stroke") {
     out.pts = orig.pts.map(([x, y, w]) => [sc(x, anchor.x), sc(y, anchor.y), w * s]);
-  } else if (out.type === "image") {
+  } else if (out.type === "image" || out.type === "button") {
     out.x = sc(orig.x, anchor.x);
     out.y = sc(orig.y, anchor.y);
     out.w = orig.w * s;
@@ -462,10 +495,11 @@ canvas.addEventListener("pointerdown", (e) => {
     return;
   }
   if (gesture) {
-    // the pen always wins over touch navigation gestures
-    if (e.pointerType === "pen" && (gesture.type === "pinch" || gesture.cancelOnPinch)) {
+    if (e.pointerType === "pen") {
+      // The pen is NEVER blocked. A stale gesture (missed pointerup, palm
+      // pinch, etc.) gets finalized on the spot and the new stroke starts.
       if (gesture.type === "pinch") gesture = null;
-      else cancelGesture();
+      else finalizeGesture();
     } else {
       return;
     }
@@ -473,6 +507,17 @@ canvas.addEventListener("pointerdown", (e) => {
   if (!allowedForTool(e)) return;
 
   const world = toWorld(e.clientX, e.clientY);
+
+  // buttons are pressable with any inking/nav tool (select still moves them)
+  if (tool !== "select" && tool !== "erase") {
+    const hb = hitShape(world, 0);
+    if (hb && hb.type === "button") {
+      gesture = { type: "press", pointerId: e.pointerId, shape: hb, cancelOnPinch: e.pointerType === "touch" };
+      pressedButtonId = hb.id;
+      dirty = true;
+      return;
+    }
+  }
 
   if (tool === "draw") {
     const shape = {
@@ -636,6 +681,15 @@ function endGesture(e) {
     const hit = hitShape(g.start, 6 / camera.z);
     if (hit && hit.type === "text") openTextEditor(hit.id);
     else openTextEditor(null, g.start);
+  } else if (g.type === "press") {
+    pressedButtonId = null;
+    dirty = true;
+    const world = toWorld(e.clientX, e.clientY);
+    const b = getBBox(g.shape);
+    if (world.x >= b.x && world.x <= b.x + b.w && world.y >= b.y && world.y <= b.y + b.h) {
+      sendRaw({ t: "event", kind: "button", shapeId: g.shape.id, label: g.shape.label || "" });
+      toast(`Sent: ${g.shape.label || "button"}`);
+    }
   }
 }
 canvas.addEventListener("pointerup", endGesture);
@@ -645,10 +699,41 @@ canvas.addEventListener("pointercancel", (e) => {
     lastPenUp = performance.now();
   }
   pointers.delete(e.pointerId);
-  if (gesture && gesture.type !== "pinch" && gesture.pointerId === e.pointerId) cancelGesture();
-  else if (gesture && gesture.type === "pinch" && countTouches() < 2) gesture = null;
+  if (!gesture) return;
+  if (gesture.type === "pinch") {
+    if (countTouches() < 2) gesture = null;
+    return;
+  }
+  // iOS fires pointercancel mid-stroke for system gesture heuristics.
+  // Never throw the user's ink away — commit what was drawn.
+  if (gesture.pointerId === e.pointerId) finalizeGesture();
 });
 
+// commit whatever gesture is in flight as if it ended normally
+function finalizeGesture() {
+  if (!gesture) return;
+  const g = gesture;
+  gesture = null;
+  if (g.type === "press") {
+    pressedButtonId = null;
+    dirty = true;
+    return;
+  }
+  if (g.type === "draw") {
+    sendOps([{ op: "put", shape: g.shape }]);
+    pushUndo([{ id: g.shape.id, before: null, after: snap(g.shape) }]);
+  } else if (g.type === "erase") {
+    pushUndo(g.entries);
+  } else if ((g.type === "move" && g.moved) || g.type === "scale") {
+    const after = shapes.get(g.orig.id);
+    if (after) {
+      sendOps([{ op: "put", shape: after }]);
+      pushUndo([{ id: g.orig.id, before: g.orig, after: snap(after) }]);
+    }
+  }
+}
+
+// discard an accidental gesture (e.g. one-finger ink replaced by two-finger pinch)
 function cancelGesture() {
   if (!gesture) return;
   if (gesture.type === "draw") delShape(gesture.shape.id);
@@ -1193,6 +1278,88 @@ function toggleHanded() {
   toast(prefs.handed === "right" ? "Right-handed layout" : "Left-handed layout");
 }
 
+// ============================== sidebar: conversations & boards ==============================
+
+const sidebar = document.getElementById("sidebar");
+const boardNameEl = document.getElementById("boardName");
+document.getElementById("sidebarToggle").addEventListener("click", () => {
+  sidebar.classList.toggle("open");
+});
+canvas.addEventListener("pointerdown", () => sidebar.classList.remove("open"), true);
+
+const goTo = (conv, board) => {
+  location.hash = `${conv}/${board}`;
+  // hashchange listener reloads, but only if the hash actually changed
+  if (parseRoom().conv === ROOM.conv && parseRoom().board === ROOM.board) sidebar.classList.remove("open");
+};
+
+async function api(pathname, body) {
+  const res = await fetch(pathname, {
+    method: body ? "POST" : "GET",
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) throw new Error(`${pathname} -> ${res.status}`);
+  return res.json();
+}
+
+async function loadSidebar() {
+  let reg;
+  try {
+    reg = await api("/api/registry");
+  } catch {
+    return;
+  }
+  sidebar.innerHTML = "<h1>Sketchpad</h1>";
+  let currentConvName = ROOM.conv, currentBoardName = ROOM.board;
+
+  for (const conv of reg.conversations) {
+    const row = document.createElement("div");
+    row.className = "convRow";
+    const label = document.createElement("span");
+    label.textContent = conv.name;
+    const add = document.createElement("button");
+    add.className = "miniAdd";
+    add.textContent = "+";
+    add.title = "New board in " + conv.name;
+    add.addEventListener("click", async () => {
+      const name = prompt("New board name:");
+      if (!name) return;
+      const b = await api("/api/boards", { conversation: conv.id, name });
+      goTo(conv.id, b.id);
+    });
+    row.append(label, add);
+    sidebar.appendChild(row);
+
+    for (const board of conv.boards) {
+      const item = document.createElement("div");
+      item.className = "boardItem";
+      item.textContent = board.name;
+      if (conv.id === ROOM.conv && board.id === ROOM.board) {
+        item.classList.add("active");
+        currentConvName = conv.name;
+        currentBoardName = board.name;
+      }
+      item.addEventListener("click", () => goTo(conv.id, board.id));
+      sidebar.appendChild(item);
+    }
+  }
+
+  const newConv = document.createElement("button");
+  newConv.id = "newConvBtn";
+  newConv.textContent = "+ New conversation";
+  newConv.addEventListener("click", async () => {
+    const name = prompt("New conversation name (usually a project):");
+    if (!name) return;
+    const c = await api("/api/conversations", { name });
+    goTo(c.id, "main");
+  });
+  sidebar.appendChild(newConv);
+
+  boardNameEl.textContent = `${currentConvName} / ${currentBoardName}`;
+}
+loadSidebar();
+
 // ============================== keyboard ==============================
 
 window.addEventListener("keydown", (e) => {
@@ -1222,5 +1389,6 @@ connect();
 window.sk = {
   shapes, camera, zoomToFit,
   setTool, putShape, delShape,
+  room: ROOM,
   get tool() { return tool; },
 };
