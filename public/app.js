@@ -277,7 +277,7 @@ function resizeCanvas() {
 }
 window.addEventListener("resize", () => {
   resizeCanvas();
-  clampPanels();
+  if (typeof applyLayout === "function") applyLayout();
 });
 resizeCanvas();
 
@@ -415,6 +415,8 @@ function translateShape(orig, dx, dy) {
 
 const pointers = new Map(); // pointerId -> {x, y, type}
 let penSeen = false;
+let penActive = false; // pen is currently touching the canvas
+let lastPenUp = 0;
 let gesture = null; // active gesture object
 let lastTap = { t: 0, x: 0, y: 0 };
 
@@ -433,21 +435,41 @@ canvas.addEventListener("pointerdown", (e) => {
   if (e.pointerType === "mouse") {
     try { canvas.setPointerCapture(e.pointerId); } catch {}
   }
+  if (e.pointerType === "pen") {
+    penSeen = true;
+    penActive = true;
+  }
+
+  // Palm rejection: while the pen is down (or just lifted between letters),
+  // new touch contacts are ignored completely so they can never start or
+  // steal a gesture.
+  if (e.pointerType === "touch" && (penActive || performance.now() - lastPenUp < 500)) return;
+
   commitTextEditor();
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
 
-  // two-finger touch => pinch/pan navigation, cancelling any touch-started gesture
+  // two-finger touch => pinch/pan navigation
   if (e.pointerType === "touch" && countTouches() === 2) {
-    if (gesture && gesture.cancelOnPinch) cancelGesture();
+    if (gesture) {
+      if (gesture.cancelOnPinch) cancelGesture();
+      else return; // never steal a pen/mouse gesture
+    }
     const [a, b] = touchPoints();
-    gesture = {
-      type: "pinch",
-      prevDist: Math.hypot(a.x - b.x, a.y - b.y),
-      prevMid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
-    };
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    // starts un-armed: a resting palm doesn't move, so it never navigates
+    gesture = { type: "pinch", armed: false, startDist: dist, startMid: mid, prevDist: dist, prevMid: mid };
     return;
   }
-  if (gesture) return;
+  if (gesture) {
+    // the pen always wins over touch navigation gestures
+    if (e.pointerType === "pen" && (gesture.type === "pinch" || gesture.cancelOnPinch)) {
+      if (gesture.type === "pinch") gesture = null;
+      else cancelGesture();
+    } else {
+      return;
+    }
+  }
   if (!allowedForTool(e)) return;
 
   const world = toWorld(e.clientX, e.clientY);
@@ -466,9 +488,9 @@ canvas.addEventListener("pointerdown", (e) => {
     gesture = { type: "erase", pointerId: e.pointerId, prev: world, entries: [], cancelOnPinch: e.pointerType === "touch" };
     eraseAt(world, world, gesture);
   } else if (tool === "pan") {
-    gesture = { type: "pan", pointerId: e.pointerId, prev: { x: e.clientX, y: e.clientY } };
+    gesture = { type: "pan", pointerId: e.pointerId, prev: { x: e.clientX, y: e.clientY }, cancelOnPinch: e.pointerType === "touch" };
   } else if (tool === "text") {
-    gesture = { type: "textTap", pointerId: e.pointerId, start: world };
+    gesture = { type: "textTap", pointerId: e.pointerId, start: world, cancelOnPinch: e.pointerType === "touch" };
   } else if (tool === "select") {
     const handle = selectionHandleAt(world);
     if (handle) {
@@ -490,7 +512,7 @@ canvas.addEventListener("pointerdown", (e) => {
       };
     } else {
       setSelected(null);
-      gesture = { type: "pan", pointerId: e.pointerId, prev: { x: e.clientX, y: e.clientY } };
+      gesture = { type: "pan", pointerId: e.pointerId, prev: { x: e.clientX, y: e.clientY }, cancelOnPinch: e.pointerType === "touch" };
     }
   }
 });
@@ -505,6 +527,17 @@ canvas.addEventListener("pointermove", (e) => {
     const [a, b] = touchPoints();
     const dist = Math.hypot(a.x - b.x, a.y - b.y);
     const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    if (!gesture.armed) {
+      if (
+        Math.abs(dist - gesture.startDist) > 12 ||
+        Math.hypot(mid.x - gesture.startMid.x, mid.y - gesture.startMid.y) > 12
+      ) {
+        gesture.armed = true;
+        gesture.prevDist = dist;
+        gesture.prevMid = mid;
+      }
+      return;
+    }
     if (gesture.prevDist > 0 && dist > 0) zoomAt(mid.x, mid.y, dist / gesture.prevDist);
     camera.x -= (mid.x - gesture.prevMid.x) / camera.z;
     camera.y -= (mid.y - gesture.prevMid.y) / camera.z;
@@ -566,6 +599,10 @@ function throttledSync(g, shape) {
 }
 
 function endGesture(e) {
+  if (e.pointerType === "pen") {
+    penActive = false;
+    lastPenUp = performance.now();
+  }
   pointers.delete(e.pointerId);
   if (!gesture) return;
 
@@ -603,6 +640,10 @@ function endGesture(e) {
 }
 canvas.addEventListener("pointerup", endGesture);
 canvas.addEventListener("pointercancel", (e) => {
+  if (e.pointerType === "pen") {
+    penActive = false;
+    lastPenUp = performance.now();
+  }
   pointers.delete(e.pointerId);
   if (gesture && gesture.type !== "pinch" && gesture.pointerId === e.pointerId) cancelGesture();
   else if (gesture && gesture.type === "pinch" && countTouches() < 2) gesture = null;
@@ -1012,33 +1053,70 @@ function defaultLayout() {
   const W = window.innerWidth, H = window.innerHeight;
   const right = prefs.handed === "right";
   const barH = bottomBar.offsetHeight + 24;
-  const dockW = dock.offsetWidth || 56;
   const dockH = dock.offsetHeight || 260;
-  const spW = stylePanel.offsetWidth || 168;
   const spH = stylePanel.offsetHeight || 200;
   return {
     dock: {
-      x: right ? W - dockW - 12 : 12,
-      y: H - dockH - barH - 12,
+      x: 0, y: H - dockH - barH - 12,
+      edge: right ? "right" : "left", orient: "v",
     },
     stylePanel: {
-      x: right ? W - spW - 12 : 12,
-      y: Math.max(12, H - dockH - barH - spH - 24),
-      w: spW,
+      x: 0, y: Math.max(12, H - dockH - barH - spH - 24),
+      edge: right ? "right" : "left", orient: "v",
     },
   };
 }
 
+function setOrient(key, orient) {
+  const el = key === "dock" ? dock : stylePanel;
+  el.classList.toggle("horizontal", orient === "h");
+  if (key === "stylePanel" && orient !== "h" && prefs.panels.stylePanel?.w) {
+    stylePanel.style.width = prefs.panels.stylePanel.w + "px";
+  }
+}
+
 function applyLayout() {
-  if (prefs.panels.stylePanel?.w) stylePanel.style.width = prefs.panels.stylePanel.w + "px";
   const def = defaultLayout();
   for (const key of ["dock", "stylePanel"]) {
     const el = key === "dock" ? dock : stylePanel;
-    const p = prefs.panels[key] || def[key];
-    el.style.left = p.x + "px";
-    el.style.top = p.y + "px";
+    const p = { ...def[key], ...(prefs.panels[key] || {}) };
+    setOrient(key, p.orient || "v");
+    const r = el.getBoundingClientRect();
+    let x = p.x, y = p.y;
+    if (p.edge === "left") x = 12;
+    else if (p.edge === "right") x = window.innerWidth - r.width - 12;
+    else if (p.edge === "bottom") y = window.innerHeight - r.height - 12;
+    el.style.left = x + "px";
+    el.style.top = y + "px";
   }
   clampPanels();
+}
+
+// snap a just-dragged panel to a nearby edge and re-orient it
+const SNAP = 56;
+function snapAfterDrag(key, el) {
+  const W = window.innerWidth, H = window.innerHeight;
+  let r = el.getBoundingClientRect();
+  const dLeft = r.left, dRight = W - r.right, dBottom = H - r.bottom;
+  const m = Math.min(dLeft, dRight, dBottom);
+  let edge = null;
+  if (m < SNAP) edge = m === dBottom ? "bottom" : m === dLeft ? "left" : "right";
+
+  const orient = edge === "bottom" ? "h" : edge ? "v" : (prefs.panels[key]?.orient || "v");
+  setOrient(key, orient);
+  r = el.getBoundingClientRect(); // size may have changed with orientation
+
+  let x = r.left, y = r.top;
+  if (edge === "left") x = 12;
+  else if (edge === "right") x = W - r.width - 12;
+  else if (edge === "bottom") y = H - r.height - 12;
+  x = Math.min(Math.max(0, x), Math.max(0, W - r.width));
+  y = Math.min(Math.max(0, y), Math.max(0, H - r.height));
+  el.style.left = x + "px";
+  el.style.top = y + "px";
+
+  prefs.panels[key] = { ...(prefs.panels[key] || {}), x, y, edge, orient };
+  savePrefs();
 }
 
 function clampPanels() {
@@ -1064,13 +1142,10 @@ for (const grip of document.querySelectorAll(".grip")) {
       el.style.left = ev.clientX - off.x + "px";
       el.style.top = ev.clientY - off.y + "px";
     };
-    const up = (ev) => {
+    const up = () => {
       grip.removeEventListener("pointermove", move);
       grip.removeEventListener("pointerup", up);
-      clampPanels();
-      const rr = el.getBoundingClientRect();
-      prefs.panels[key] = { ...(prefs.panels[key] || {}), x: rr.left, y: rr.top };
-      savePrefs();
+      snapAfterDrag(key, el);
     };
     grip.addEventListener("pointermove", move);
     grip.addEventListener("pointerup", up);
@@ -1092,10 +1167,10 @@ resizeHandle.addEventListener("pointerdown", (e) => {
   const up = () => {
     resizeHandle.removeEventListener("pointermove", move);
     resizeHandle.removeEventListener("pointerup", up);
-    clampPanels();
     const rr = stylePanel.getBoundingClientRect();
-    prefs.panels.stylePanel = { ...(prefs.panels.stylePanel || {}), w: rr.width, x: rr.left, y: rr.top };
+    prefs.panels.stylePanel = { ...(prefs.panels.stylePanel || {}), w: rr.width };
     savePrefs();
+    applyLayout(); // keeps a snapped panel flush to its edge after resizing
   };
   resizeHandle.addEventListener("pointermove", move);
   resizeHandle.addEventListener("pointerup", up);
@@ -1103,12 +1178,14 @@ resizeHandle.addEventListener("pointerdown", (e) => {
 
 function toggleHanded() {
   prefs.handed = prefs.handed === "right" ? "left" : "right";
-  // mirror any custom positions across the vertical axis
+  // mirror custom positions and snapped edges across the vertical axis
   for (const key of ["dock", "stylePanel"]) {
     if (prefs.panels[key]) {
       const el = key === "dock" ? dock : stylePanel;
       const r = el.getBoundingClientRect();
       prefs.panels[key].x = window.innerWidth - r.left - r.width;
+      if (prefs.panels[key].edge === "left") prefs.panels[key].edge = "right";
+      else if (prefs.panels[key].edge === "right") prefs.panels[key].edge = "left";
     }
   }
   savePrefs();
