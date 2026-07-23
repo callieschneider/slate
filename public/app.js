@@ -11,8 +11,27 @@ const MAX_ZOOM = 8;
 const UNDO_MAX = 60;
 
 const canvas = document.getElementById("canvas");
-const ctx = canvas.getContext("2d");
+// alpha:false + desynchronized:true = lowest-latency 2d pipeline available
+const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
 const dpr = Math.max(window.devicePixelRatio || 1, 1);
+
+// diagnostic ring buffer: every pointer event and every reason input is
+// ignored gets recorded, so stroke drops can be diagnosed from real data
+const DIAG = [];
+function diag(kind, e, extra) {
+  const entry = {
+    t: Math.round(performance.now()),
+    kind,
+    ...(e ? { pt: e.pointerType, id: e.pointerId } : {}),
+    ...(extra || {}),
+  };
+  DIAG.push(entry);
+  if (DIAG.length > 400) DIAG.shift();
+  // anomalies phone home so any agent can read them via GET /api/events
+  if (kind === "drop" || kind === "cancel" || kind === "pen-preempt") {
+    try { sendRaw({ t: "event", kind: "diag", diag: entry }); } catch {}
+  }
+}
 
 const uid = () =>
   crypto.randomUUID ? crypto.randomUUID() : Date.now() + "-" + Math.random().toString(36).slice(2);
@@ -270,17 +289,34 @@ function hitShape(pt, pad) {
 
 // ============================== rendering ==============================
 
-const imageCache = new Map(); // src -> HTMLImageElement
+const imageCache = new Map(); // src -> {img, ready, bitmap}
 
+// Photos are cached pre-scaled (max 2048px) — drawing a 12MP original every
+// frame is what murders the frame rate on iPad.
 function getImage(src) {
-  let img = imageCache.get(src);
-  if (!img) {
-    img = new Image();
-    img.onload = () => (dirty = true);
+  let entry = imageCache.get(src);
+  if (!entry) {
+    const img = new Image();
+    entry = { img, ready: false, bitmap: null };
+    img.onload = () => {
+      const MAX = 2048;
+      const scale = Math.min(1, MAX / Math.max(img.naturalWidth, img.naturalHeight));
+      if (scale < 1) {
+        const c = document.createElement("canvas");
+        c.width = Math.round(img.naturalWidth * scale);
+        c.height = Math.round(img.naturalHeight * scale);
+        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+        entry.bitmap = c;
+      } else {
+        entry.bitmap = img;
+      }
+      entry.ready = true;
+      dirty = true;
+    };
     img.src = src;
-    imageCache.set(src, img);
+    imageCache.set(src, entry);
   }
-  return img;
+  return entry;
 }
 
 function resizeCanvas() {
@@ -318,6 +354,34 @@ function drawStroke(s) {
   }
 }
 
+// paint just-added segments of the active stroke directly, with no full
+// scene repaint — this keeps fast writing cheap no matter how busy the board
+function paintSegments(s, fromIdx) {
+  ctx.setTransform(
+    dpr * camera.z, 0, 0, dpr * camera.z,
+    -camera.x * camera.z * dpr, -camera.y * camera.z * dpr
+  );
+  ctx.strokeStyle = s.color;
+  ctx.fillStyle = s.color;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  const pts = s.pts;
+  const minW = 0.5 / camera.z;
+  if (pts.length === 1) {
+    ctx.beginPath();
+    ctx.arc(pts[0][0], pts[0][1], Math.max(pts[0][2], minW) / 2, 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
+  for (let i = Math.max(1, fromIdx); i < pts.length; i++) {
+    ctx.lineWidth = Math.max((pts[i - 1][2] + pts[i][2]) / 2, minW);
+    ctx.beginPath();
+    ctx.moveTo(pts[i - 1][0], pts[i - 1][1]);
+    ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.stroke();
+  }
+}
+
 function render() {
   requestAnimationFrame(render);
   if (!dirty) return;
@@ -336,8 +400,8 @@ function render() {
   for (const s of ordered) {
     if (s.type === "stroke") drawStroke(s);
     else if (s.type === "image") {
-      const img = getImage(s.src);
-      if (img.complete && img.naturalWidth) ctx.drawImage(img, s.x, s.y, s.w, s.h);
+      const entry = getImage(s.src);
+      if (entry.ready) ctx.drawImage(entry.bitmap, s.x, s.y, s.w, s.h);
       else {
         ctx.fillStyle = "rgba(0,0,0,0.06)";
         ctx.fillRect(s.x, s.y, s.w, s.h);
@@ -465,6 +529,8 @@ function allowedForTool(e) {
 }
 
 canvas.addEventListener("pointerdown", (e) => {
+  diag("down", e, { p: +e.pressure.toFixed(2) });
+  e.preventDefault();
   if (e.pointerType === "mouse") {
     try { canvas.setPointerCapture(e.pointerId); } catch {}
   }
@@ -476,7 +542,10 @@ canvas.addEventListener("pointerdown", (e) => {
   // Palm rejection: while the pen is down (or just lifted between letters),
   // new touch contacts are ignored completely so they can never start or
   // steal a gesture.
-  if (e.pointerType === "touch" && (penActive || performance.now() - lastPenUp < 500)) return;
+  if (e.pointerType === "touch" && (penActive || performance.now() - lastPenUp < 500)) {
+    diag("drop", e, { why: "touch-muted-near-pen" });
+    return;
+  }
 
   commitTextEditor();
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
@@ -485,26 +554,35 @@ canvas.addEventListener("pointerdown", (e) => {
   if (e.pointerType === "touch" && countTouches() === 2) {
     if (gesture) {
       if (gesture.cancelOnPinch) cancelGesture();
-      else return; // never steal a pen/mouse gesture
+      else {
+        diag("drop", e, { why: "second-touch-during-gesture" });
+        return; // never steal a pen/mouse gesture
+      }
     }
     const [a, b] = touchPoints();
     const dist = Math.hypot(a.x - b.x, a.y - b.y);
     const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     // starts un-armed: a resting palm doesn't move, so it never navigates
     gesture = { type: "pinch", armed: false, startDist: dist, startMid: mid, prevDist: dist, prevMid: mid };
+    diag("pinch-start", e);
     return;
   }
   if (gesture) {
     if (e.pointerType === "pen") {
       // The pen is NEVER blocked. A stale gesture (missed pointerup, palm
       // pinch, etc.) gets finalized on the spot and the new stroke starts.
+      diag("pen-preempt", e, { was: gesture.type });
       if (gesture.type === "pinch") gesture = null;
       else finalizeGesture();
     } else {
+      diag("drop", e, { why: "gesture-active-" + gesture.type });
       return;
     }
   }
-  if (!allowedForTool(e)) return;
+  if (!allowedForTool(e)) {
+    diag("drop", e, { why: "touch-after-pen-seen" });
+    return;
+  }
 
   const world = toWorld(e.clientX, e.clientY);
 
@@ -524,11 +602,13 @@ canvas.addEventListener("pointerdown", (e) => {
       id: uid(), type: "stroke", z: zCounter++,
       color, pts: [[world.x, world.y, brushWidth(e.pressure)]],
     };
-    putShape(shape, { broadcast: false });
+    shapes.set(shape.id, shape);
+    paintSegments(shape, 0); // ink appears immediately, no full repaint
     gesture = {
-      type: "draw", pointerId: e.pointerId, shape,
+      type: "draw", pointerId: e.pointerId, shape, drawnUpTo: 1,
       lastSync: 0, cancelOnPinch: e.pointerType === "touch",
     };
+    diag("stroke-start", e);
   } else if (tool === "erase") {
     gesture = { type: "erase", pointerId: e.pointerId, prev: world, entries: [], cancelOnPinch: e.pointerType === "touch" };
     eraseAt(world, world, gesture);
@@ -601,7 +681,13 @@ canvas.addEventListener("pointermove", (e) => {
       const w = toWorld(ev.clientX, ev.clientY);
       gesture.shape.pts.push([w.x, w.y, brushWidth(ev.pressure)]);
     }
-    dirty = true;
+    if (dirty) {
+      // a full repaint is queued anyway; it will include the whole stroke
+      gesture.drawnUpTo = gesture.shape.pts.length;
+    } else {
+      paintSegments(gesture.shape, gesture.drawnUpTo - 1);
+      gesture.drawnUpTo = gesture.shape.pts.length;
+    }
     const now = performance.now();
     if (now - gesture.lastSync > 140) {
       gesture.lastSync = now;
@@ -644,6 +730,7 @@ function throttledSync(g, shape) {
 }
 
 function endGesture(e) {
+  diag("up", e);
   if (e.pointerType === "pen") {
     penActive = false;
     lastPenUp = performance.now();
@@ -694,6 +781,7 @@ function endGesture(e) {
 }
 canvas.addEventListener("pointerup", endGesture);
 canvas.addEventListener("pointercancel", (e) => {
+  diag("cancel", e);
   if (e.pointerType === "pen") {
     penActive = false;
     lastPenUp = performance.now();
@@ -1390,5 +1478,6 @@ window.sk = {
   shapes, camera, zoomToFit,
   setTool, putShape, delShape,
   room: ROOM,
+  diag: () => DIAG.slice(),
   get tool() { return tool; },
 };
