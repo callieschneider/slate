@@ -1,33 +1,47 @@
-# Sketchpad
+# Sketchpad — live shared canvas
 
-Draw on the iPad, snapshot into the workspace, and any Cursor agent can read the sketch.
+One tldraw canvas, live-synced across every device. Draw with Apple Pencil or
+finger, paste images, paste text, drop files, add sticky notes — from iPad,
+iPhone, or any browser. Everyone (including the agent) sees the same canvas in
+real time. No save button; state persists on disk across restarts.
 
 ## Run
 
 ```bash
-node server.js
+npm start          # serves the built app on port 4747
 ```
 
-Zero dependencies (Node stdlib only). The server prints two URLs on startup:
+Open `http://<Mac LAN IP>:4747` on any device on the same WiFi
+(the server prints the URLs on startup). On iPad/iPhone: Safari →
+Share → **Add to Home Screen** for a full-screen app.
 
-- `http://localhost:4747` — on the Mac
-- `http://<LAN IP>:4747` — open this in Safari on the iPad (same WiFi)
+After changing client code (`src/`): `npm run build`, then reload devices.
+After changing `server/index.js`: restart the server.
 
-Tip: on the iPad, use Safari's Share → **Add to Home Screen** to get a
-full-screen app without browser chrome.
+## How agents look at the canvas
 
-## How it works
+Open `http://localhost:4747` in the IDE browser, then:
 
-- `index.html` is a full-screen canvas with Apple Pencil support:
-  pressure-sensitive strokes, palm rejection (touch is ignored once a pencil
-  has been used), 5 colors, 4 sizes, eraser, undo, clear.
-- **Snapshot** POSTs the canvas as a PNG to the server, which writes it to
-  `snapshots/sketch-YYYYMMDD-HHMMSS-mmm.png` (always a new timestamped file,
-  never overwritten).
-- To show an agent your latest sketch, just say "look at my sketch" — it reads
-  the newest file in `sketchpad/snapshots/`.
+```js
+// window.editor is exposed by App.jsx onMount
+window.editor.zoomToFit()
+```
 
-## Notes
+and take a screenshot. Shape data is also readable server-side from
+`data/canvas.json` (tldraw RoomSnapshot).
 
-- Port **4747**. Snapshots include a white background baked in.
-- Drawing survives rotation/resize and is NOT cleared by taking a snapshot.
+## Architecture
+
+- `src/App.jsx` — tldraw editor + `useSync` client, connects to `ws(s)://host/connect/main`
+- `server/index.js` — zero-framework Node server:
+  - serves `dist/` (built client)
+  - `/connect` websocket → single `TLSocketRoom` (`@tldraw/sync-core`), the
+    authoritative document
+  - `/uploads/:id` PUT/GET → pasted/dropped images & files stored in `data/uploads/`
+  - persists the room to `data/canvas.json` (1s debounce after changes + every 30s + on shutdown)
+- Port **4747**. Single shared room (`main`).
+
+## v1
+
+The original snapshot-button sketchpad lives in git history (`v1` commit).
+Old snapshots remain in `snapshots/`.
