@@ -227,6 +227,83 @@
   }
   #statusDot.on { background: var(--accent); }
 
+  /* ---------- top chip + sidebar ---------- */
+  #topChip {
+    top: calc(env(safe-area-inset-top, 0px) + 10px);
+    left: 12px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 14px 4px 4px;
+    z-index: 25;
+  }
+  #topChip .btn { width: 38px; height: 38px; }
+  #boardName {
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  #sidebar {
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 290px;
+    border-radius: 0 var(--radius) var(--radius) 0;
+    transform: translateX(-105%);
+    transition: transform 0.22s ease;
+    z-index: 35;
+    padding: calc(env(safe-area-inset-top, 0px) + 14px) 12px 20px;
+    overflow-y: auto;
+  }
+  #sidebar.open { transform: none; }
+  #sidebar h1 {
+    font-size: 16px;
+    font-weight: 700;
+    margin: 4px 6px 2px;
+  }
+  .convRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 16px 6px 4px;
+  }
+  .convRow span {
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.45);
+  }
+  .miniAdd {
+    border: none;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.5);
+    font-size: 16px;
+    cursor: pointer;
+    padding: 2px 6px;
+  }
+  .miniAdd:hover { color: #fff; }
+  .boardItem {
+    padding: 9px 12px;
+    border-radius: 10px;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .boardItem:hover { background: var(--btn-bg-hover); }
+  .boardItem.active { background: var(--btn-bg-active); font-weight: 600; }
+  #newConvBtn {
+    margin: 20px 6px 0;
+    width: calc(100% - 12px);
+    padding: 10px;
+    border: 1px dashed rgba(255, 255, 255, 0.25);
+    border-radius: 10px;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.6);
+    font-size: 13px;
+    cursor: pointer;
+  }
+  #newConvBtn:hover { color: #fff; border-color: rgba(255, 255, 255, 0.5); }
+
   /* ---------- text editor overlay ---------- */
   #textEditor {
     position: fixed;
@@ -269,6 +346,15 @@
 </head>
 <body>
 <canvas id="canvas"></canvas>
+
+<div class="panel" id="topChip">
+  <button class="btn" id="sidebarToggle" title="Boards">
+    <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+  </button>
+  <div id="boardName"></div>
+</div>
+
+<div class="panel" id="sidebar"></div>
 
 <div class="panel" id="dock">
   <div class="grip" data-drag="dock">&#8226;&#8226;&#8226;</div>

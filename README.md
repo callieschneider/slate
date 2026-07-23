@@ -1,10 +1,13 @@
-# Sketchpad — our own live shared canvas
+# Sketchpad — live shared canvas platform
 
-A multi-device whiteboard that is 100% ours: no frameworks, no build step, no
-licenses, no watermarks. One shared canvas, live-synced across every device.
-Draw (Apple Pencil pressure + palm rejection), paste images and text, add
-photos from the camera roll, move/scale/edit everything — from iPad, iPhone,
-or any browser. The agent can look at the live canvas any time.
+A multi-device whiteboard and realtime agent⇄user visual interface that is
+100% ours: no frameworks, no build step, no licenses. **Conversations** (one
+per project) contain **boards**; every board is live-synced across all open
+devices AND writable by agents over HTTP, so Callie watches agents draw and
+agents watch Callie draw. Agents can post text, images, and pressable
+buttons; button presses land in an event feed agents poll.
+
+Agent usage guide: `~/.cursor/skills/sketchpad-canvas/SKILL.md`.
 
 ## Run
 
@@ -36,12 +39,19 @@ prints the URLs on startup). On iPad/iPhone: Safari → Share →
   to `data/canvas.json` (1s debounce + 30s interval + on shutdown); uploads
   live in `data/uploads/`.
 
-## How agents look at the canvas
+## Boards, API, and agent access
 
-Open `http://localhost:4747` in the IDE browser, run `window.sk.zoomToFit()`,
-and take a screenshot. `window.sk` also exposes `shapes`, `camera`,
-`setTool`, `putShape`, `delShape`. Shape data is readable server-side from
-`data/canvas.json`.
+- URL routing: `http://host:4747#<conversation>/<board>` (default `sketchpad/main`).
+  Sidebar (top-left) lists conversations and boards, creates new ones.
+- HTTP API: `GET /api/registry`, `POST /api/conversations`, `POST /api/boards`,
+  `GET /api/board/:conv/:board`, `POST /api/board/:conv/:board/ops`,
+  `GET /api/events?since=ms`, `PUT|GET /uploads/:file`. API writes broadcast
+  live to open devices.
+- Button shapes (`{type:'button', label, ...}`) are pressable with any tool;
+  presses append to `data/events.jsonl` and `GET /api/events`.
+- To read handwriting, agents open the board in the IDE browser, run
+  `window.sk.zoomToFit()`, and screenshot (vision). Typed text and all shape
+  data are in the board JSON. Boards persist to `data/boards/<conv>__<board>.json`.
 
 ## Shape model
 
