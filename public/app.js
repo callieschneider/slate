@@ -31,7 +31,12 @@ function diag(kind, e, extra) {
   DIAG.push(entry);
   if (DIAG.length > 400) DIAG.shift();
   // anomalies phone home so any agent can read them via GET /api/events
-  if (kind === "drop" || kind === "cancel" || kind === "pen-preempt" || kind === "palm-evict" || kind === "doc-down") {
+  const phoneHome =
+    kind === "drop" || kind === "cancel" || kind === "pen-preempt" ||
+    kind === "palm-evict" || kind === "doc-down" || kind === "raw-touch" ||
+    kind === "hello" || kind === "stroke-start" ||
+    ((kind === "down" || kind === "up") && entry.pt === "pen");
+  if (phoneHome) {
     try { sendRaw({ t: "event", kind: "diag", diag: entry }); } catch {}
   }
 }
@@ -79,6 +84,10 @@ function connect() {
     reconnectDelay = 800;
     setStatus(true);
     while (outbox.length) ws.send(outbox.shift());
+    diag("hello", null, {
+      standalone: navigator.standalone === true,
+      ua: navigator.userAgent.slice(0, 80),
+    });
   };
   ws.onclose = () => {
     wsOpen = false;
@@ -903,6 +912,25 @@ canvas.addEventListener(
 for (const evt of ["gesturestart", "gesturechange", "gestureend"]) {
   document.addEventListener(evt, (e) => e.preventDefault());
 }
+
+// Cancel RAW touch events on the canvas. WebKit does not reliably honor
+// touch-action:none for Apple Pencil — native gesture recognizers (and
+// Scribble's stroke deferral) can claim strokes before the pointer layer
+// ever fires. preventDefault on the touch layer is the only reliable veto.
+// Also log the touch layer: iOS tags each touch 'stylus' or 'direct', so we
+// can see pencil contacts even when their pointer events get swallowed.
+canvas.addEventListener(
+  "touchstart",
+  (e) => {
+    e.preventDefault();
+    for (const t of e.changedTouches) {
+      diag("raw-touch", null, { tt: t.touchType || "?", tid: t.identifier % 1000 });
+    }
+  },
+  { passive: false }
+);
+canvas.addEventListener("touchmove", (e) => e.preventDefault(), { passive: false });
+canvas.addEventListener("touchend", (e) => e.preventDefault(), { passive: false });
 
 // catch pen/touch downs that never reach the canvas (hit-tested elsewhere) —
 // if a stroke leaves no other telemetry, this is where it went
