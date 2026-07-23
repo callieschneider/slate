@@ -23,12 +23,15 @@ function diag(kind, e, extra) {
     t: Math.round(performance.now()),
     kind,
     ...(e ? { pt: e.pointerType, id: e.pointerId } : {}),
+    ...(e && e.pointerType === "touch"
+      ? { w: Math.round(e.width || 0), h: Math.round(e.height || 0) }
+      : {}),
     ...(extra || {}),
   };
   DIAG.push(entry);
   if (DIAG.length > 400) DIAG.shift();
   // anomalies phone home so any agent can read them via GET /api/events
-  if (kind === "drop" || kind === "cancel" || kind === "pen-preempt") {
+  if (kind === "drop" || kind === "cancel" || kind === "pen-preempt" || kind === "palm-evict" || kind === "doc-down") {
     try { sendRaw({ t: "event", kind: "diag", diag: entry }); } catch {}
   }
 }
@@ -522,9 +525,18 @@ const brushWidth = (pressure) => {
   return (SIZES[sizeKey] * (0.4 + p * 1.2)) / camera.z;
 };
 
+// Palm rejection by contact size, not input history: a palm is a huge
+// contact patch, a fingertip or a degraded Apple Pencil (which iOS sometimes
+// reports as plain "touch") is tiny. Small contacts always get to draw.
+const isPalm = (e) => Math.max(e.width || 0, e.height || 0) > 30;
+
 function allowedForTool(e) {
   if (e.pointerType === "pen") { penSeen = true; return true; }
-  if (e.pointerType === "touch" && penSeen) return false;
+  if (e.pointerType === "touch") {
+    if (penActive) return false; // pen physically down mutes everything
+    if (isPalm(e)) return false;
+    return true;
+  }
   return true;
 }
 
@@ -539,12 +551,18 @@ canvas.addEventListener("pointerdown", (e) => {
     penActive = true;
   }
 
-  // Palm rejection: while the pen is down (or just lifted between letters),
-  // new touch contacts are ignored completely so they can never start or
-  // steal a gesture.
-  if (e.pointerType === "touch" && (penActive || performance.now() - lastPenUp < 500)) {
-    diag("drop", e, { why: "touch-muted-near-pen" });
-    return;
+  // Palm rejection: contacts are judged by SIZE, not history. Only two
+  // things silence a touch contact: the pen being physically down, or a
+  // palm-sized contact patch.
+  if (e.pointerType === "touch") {
+    if (penActive) {
+      diag("drop", e, { why: "pen-is-down" });
+      return;
+    }
+    if (isPalm(e)) {
+      diag("drop", e, { why: "palm-size" });
+      return;
+    }
   }
 
   commitTextEditor();
@@ -580,7 +598,7 @@ canvas.addEventListener("pointerdown", (e) => {
     }
   }
   if (!allowedForTool(e)) {
-    diag("drop", e, { why: "touch-after-pen-seen" });
+    diag("drop", e, { why: "tool-not-allowed" });
     return;
   }
 
@@ -676,6 +694,13 @@ canvas.addEventListener("pointermove", (e) => {
   const world = toWorld(e.clientX, e.clientY);
 
   if (gesture.type === "draw") {
+    // a palm sometimes reports width 0 at pointerdown and its true size on
+    // the first move — evict it and erase the stray ink
+    if (e.pointerType === "touch" && isPalm(e)) {
+      diag("palm-evict", e);
+      cancelGesture();
+      return;
+    }
     const coalesced = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
     for (const ev of coalesced.length ? coalesced : [e]) {
       const w = toWorld(ev.clientX, ev.clientY);
@@ -875,6 +900,22 @@ canvas.addEventListener(
 for (const evt of ["gesturestart", "gesturechange", "gestureend"]) {
   document.addEventListener(evt, (e) => e.preventDefault());
 }
+
+// catch pen/touch downs that never reach the canvas (hit-tested elsewhere) —
+// if a stroke leaves no other telemetry, this is where it went
+document.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (
+      e.target !== canvas &&
+      (e.pointerType === "pen" || e.pointerType === "touch") &&
+      !(e.target.closest && e.target.closest(".panel, #textEditor"))
+    ) {
+      diag("doc-down", e, { target: e.target.id || e.target.className || e.target.tagName });
+    }
+  },
+  true
+);
 
 // ============================== text editor ==============================
 
