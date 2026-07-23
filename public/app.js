@@ -13,8 +13,14 @@ const MAX_ZOOM = 1e5;
 const UNDO_MAX = 60;
 
 const canvas = document.getElementById("canvas");
+const overlay = document.getElementById("overlay");
+const embedLayer = document.getElementById("embedLayer");
 // alpha:false + desynchronized:true = lowest-latency 2d pipeline available
-const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+const baseCtx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+const octx = overlay.getContext("2d", { desynchronized: true });
+// `ctx` is reassigned between the base and overlay passes so every draw
+// helper works on whichever layer is active
+let ctx = baseCtx;
 const dpr = Math.max(window.devicePixelRatio || 1, 1);
 
 // diagnostic ring buffer: every pointer event and every reason input is
@@ -269,7 +275,7 @@ function getBBox(s) {
     const r = maxW / 2;
     return { x: minX - r, y: minY - r, w: maxX - minX + maxW, h: maxY - minY + maxW };
   }
-  if (["image", "button", "slider", "field", "link", "zone", "card", "choice", "toggle"].includes(s.type))
+  if (["image", "button", "slider", "field", "link", "zone", "card", "choice", "toggle", "embed"].includes(s.type))
     return { x: s.x, y: s.y, w: s.w, h: s.h };
   if (s.type === "text") {
     const m = textMetrics(s);
@@ -290,6 +296,7 @@ function distToSegment(p, a, b) {
 function hitShape(pt, pad, { includeZones = false } = {}) {
   const ordered = [...shapes.values()].sort((a, b) => (b.z || 0) - (a.z || 0));
   for (const s of ordered) {
+    if (s.type === "embed") continue; // embeds are DOM — interaction happens there
     if ((s.type === "zone" || s.type === "card") && !includeZones) continue; // containers are draw-through
     if (s.type === "stroke") {
       const b = getBBox(s);
@@ -368,10 +375,12 @@ function getImage(src) {
 }
 
 function resizeCanvas() {
-  canvas.width = Math.round(window.innerWidth * dpr);
-  canvas.height = Math.round(window.innerHeight * dpr);
-  canvas.style.width = window.innerWidth + "px";
-  canvas.style.height = window.innerHeight + "px";
+  for (const c of [canvas, overlay]) {
+    c.width = Math.round(window.innerWidth * dpr);
+    c.height = Math.round(window.innerHeight * dpr);
+    c.style.width = window.innerWidth + "px";
+    c.style.height = window.innerHeight + "px";
+  }
   dirty = true;
 }
 window.addEventListener("resize", () => {
@@ -405,6 +414,8 @@ function drawStroke(s) {
 // paint just-added segments of the active stroke directly, with no full
 // scene repaint — this keeps fast writing cheap no matter how busy the board
 function paintSegments(s, fromIdx) {
+  // new ink always renders above any embeds
+  ctx = embedSplitZ() === Infinity ? baseCtx : octx;
   ctx.setTransform(
     dpr * camera.z, 0, 0, dpr * camera.z,
     -camera.x * camera.z * dpr, -camera.y * camera.z * dpr
@@ -430,22 +441,54 @@ function paintSegments(s, fromIdx) {
   }
 }
 
+// lowest z among embed shapes — the canvas render splits around it
+function embedSplitZ() {
+  let min = Infinity;
+  for (const s of shapes.values()) {
+    if (s.type === "embed") min = Math.min(min, s.z || 0);
+  }
+  return min;
+}
+
 function render() {
   requestAnimationFrame(render);
   if (!dirty) return;
   dirty = false;
 
+  const splitZ = embedSplitZ();
+  syncEmbeds();
+
+  // base pass: background + everything below the embeds
+  ctx = baseCtx;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = theme === "dark" ? "#17171b" : "#ffffff";
   ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+  applyCamera();
+  const ordered = [...shapes.values()].sort((a, b) => (a.z || 0) - (b.z || 0));
+  renderShapes(ordered.filter((s) => (s.z || 0) < splitZ || splitZ === Infinity));
 
+  // overlay pass: everything above the embeds + the selection chrome
+  ctx = octx;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+  applyCamera();
+  if (splitZ !== Infinity) {
+    renderShapes(ordered.filter((s) => (s.z || 0) >= splitZ && s.type !== "embed"));
+  }
+  renderSelection();
+  ctx = baseCtx;
+}
+
+function applyCamera() {
   ctx.setTransform(
     dpr * camera.z, 0, 0, dpr * camera.z,
     -camera.x * camera.z * dpr, -camera.y * camera.z * dpr
   );
+}
 
-  const ordered = [...shapes.values()].sort((a, b) => (a.z || 0) - (b.z || 0));
-  for (const s of ordered) {
+function renderShapes(list) {
+  for (const s of list) {
+    if (s.chrome === "skin") { drawSkinDynamic(s); continue; }
     if (s.type === "stroke") drawStroke(s);
     else if (s.type === "image") {
       const entry = getImage(s.src);
@@ -619,26 +662,202 @@ function render() {
     }
   }
 
-  // selection overlay
+}
+
+function renderSelection() {
   const sel = selectedId && shapes.get(selectedId);
-  if (sel) {
-    const b = getBBox(sel);
-    const pad = 8 / camera.z;
-    const x = b.x - pad, y = b.y - pad, w = b.w + pad * 2, h = b.h + pad * 2;
-    ctx.strokeStyle = "#1a6ee0";
-    ctx.lineWidth = 1.5 / camera.z;
-    ctx.setLineDash([6 / camera.z, 4 / camera.z]);
-    ctx.strokeRect(x, y, w, h);
-    ctx.setLineDash([]);
-    const hs = 11 / camera.z;
-    ctx.fillStyle = "#ffffff";
-    for (const [cx, cy] of [[x, y], [x + w, y], [x, y + h], [x + w, y + h]]) {
-      ctx.fillRect(cx - hs / 2, cy - hs / 2, hs, hs);
-      ctx.strokeRect(cx - hs / 2, cy - hs / 2, hs, hs);
-    }
+  if (!sel) return;
+  const b = getBBox(sel);
+  const pad = 8 / camera.z;
+  const x = b.x - pad, y = b.y - pad, w = b.w + pad * 2, h = b.h + pad * 2;
+  ctx.strokeStyle = "#1a6ee0";
+  ctx.lineWidth = 1.5 / camera.z;
+  ctx.setLineDash([6 / camera.z, 4 / camera.z]);
+  ctx.strokeRect(x, y, w, h);
+  ctx.setLineDash([]);
+  const hs = 11 / camera.z;
+  ctx.fillStyle = "#ffffff";
+  for (const [cx, cy] of [[x, y], [x + w, y], [x, y + h], [x + w, y + h]]) {
+    ctx.fillRect(cx - hs / 2, cy - hs / 2, hs, hs);
+    ctx.strokeRect(cx - hs / 2, cy - hs / 2, hs, hs);
   }
 }
+
+// skin mode: the AI-generated image renders the control's housing; we draw
+// only the moving parts so state changes are instant and free
+function drawSkinDynamic(s) {
+  if (s.type === "button" || s.type === "link") {
+    if (s.id === pressedButtonId) {
+      rr(s.x, s.y, s.w, s.h, Math.min(14, s.h * 0.28));
+      ctx.fillStyle = "rgba(255,255,255,0.3)";
+      ctx.fill();
+    }
+  } else if (s.type === "slider") {
+    const min = s.min ?? 0, max = s.max ?? 100, val = s.value ?? min;
+    const t = (val - min) / (max - min || 1);
+    const pad = s.h * 0.22;
+    const ty = s.y + s.h * 0.72, th = s.h * 0.14;
+    const tx = s.x + pad + t * (s.w - pad * 2);
+    rr(s.x + pad, ty - th / 2, tx - (s.x + pad), th, th / 2);
+    ctx.fillStyle = hexA(s.color || "#1a6ee0", 0.65);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(tx, ty, s.h * 0.2, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
+    ctx.strokeStyle = s.color || "#1a6ee0";
+    ctx.lineWidth = Math.max(1.5, s.h * 0.03);
+    ctx.stroke();
+  } else if (s.type === "toggle") {
+    const th = s.h, tw = th * 1.75;
+    const kx = s.value ? s.x + tw - th / 2 : s.x + th / 2;
+    ctx.beginPath();
+    ctx.arc(kx, s.y + th / 2, th * 0.42, 0, Math.PI * 2);
+    ctx.fillStyle = s.value ? s.color || "#34c759" : "#9a9aa4";
+    ctx.fill();
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = Math.max(1.5, th * 0.06);
+    ctx.stroke();
+  } else if (s.type === "choice") {
+    const { gap, py, ph, pw } = choicePills(s);
+    const idx = (s.options || []).indexOf(s.value);
+    if (idx >= 0) {
+      rr(s.x + idx * (pw + gap), py, pw, ph, ph * 0.28);
+      ctx.fillStyle = hexA(s.color || "#1a6ee0", 0.4);
+      ctx.fill();
+      ctx.strokeStyle = s.color || "#1a6ee0";
+      ctx.lineWidth = Math.max(1.5, ph * 0.05);
+      rr(s.x + idx * (pw + gap), py, pw, ph, ph * 0.28);
+      ctx.stroke();
+    }
+  } else if (s.type === "field") {
+    if (s.id === editingTextId) return;
+    ctx.fillStyle = s.textColor || "#ececf1";
+    ctx.font = `500 ${s.h * 0.34}px ${FONT}`;
+    ctx.textBaseline = "middle";
+    ctx.fillText(s.value || "", s.x + s.h * 0.25, s.y + s.h / 2);
+  }
+}
+
+function hexA(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
 requestAnimationFrame(render);
+
+// ============================== embeds: HTML panels in world space ==============================
+
+const embedWraps = new Map(); // shape id -> {wrap, iframe, title, src}
+
+function syncEmbeds() {
+  const seen = new Set();
+  for (const s of shapes.values()) {
+    if (s.type !== "embed") continue;
+    seen.add(s.id);
+    let e = embedWraps.get(s.id);
+    if (!e) {
+      const wrap = document.createElement("div");
+      wrap.className = "embedWrap";
+      const bar = document.createElement("div");
+      bar.className = "embedBar";
+      const title = document.createElement("span");
+      const close = document.createElement("button");
+      close.className = "embedClose";
+      close.textContent = "\u2715";
+      bar.append(title, close);
+      const iframe = document.createElement("iframe");
+      iframe.src = s.src;
+      wrap.append(bar, iframe);
+      embedLayer.appendChild(wrap);
+      e = { wrap, iframe, title, src: s.src };
+      embedWraps.set(s.id, e);
+      wireEmbedBar(s.id, bar, close);
+    }
+    if (e.src !== s.src) {
+      e.iframe.src = s.src;
+      e.src = s.src;
+    }
+    e.title.textContent = s.label || "";
+    e.wrap.style.left = s.x + "px";
+    e.wrap.style.top = s.y + "px";
+    e.wrap.style.width = s.w + "px";
+    e.wrap.style.height = s.h + "px";
+    e.wrap.style.zIndex = String(Math.round(s.z || 0));
+  }
+  for (const [id, e] of embedWraps) {
+    if (!seen.has(id)) {
+      e.wrap.remove();
+      embedWraps.delete(id);
+    }
+  }
+  embedLayer.style.transform =
+    `translate(${-camera.x * camera.z}px, ${-camera.y * camera.z}px) scale(${camera.z})`;
+}
+
+function wireEmbedBar(id, bar, close) {
+  bar.addEventListener("pointerdown", (e) => {
+    if (e.target === close) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try { bar.setPointerCapture(e.pointerId); } catch {}
+    const orig = snap(shapes.get(id));
+    if (!orig) return;
+    const start = { x: e.clientX, y: e.clientY };
+    let lastSync = 0;
+    const move = (ev) => {
+      const live = shapes.get(id);
+      if (!live) return;
+      const moved = {
+        ...live,
+        x: orig.x + (ev.clientX - start.x) / camera.z,
+        y: orig.y + (ev.clientY - start.y) / camera.z,
+      };
+      shapes.set(id, moved);
+      dirty = true;
+      const now = performance.now();
+      if (now - lastSync > 140) {
+        lastSync = now;
+        sendOps([{ op: "put", shape: moved }]);
+      }
+    };
+    const up = () => {
+      bar.removeEventListener("pointermove", move);
+      bar.removeEventListener("pointerup", up);
+      const after = shapes.get(id);
+      if (after) {
+        sendOps([{ op: "put", shape: after }]);
+        pushUndo([{ id, before: orig, after: snap(after) }]);
+      }
+    };
+    bar.addEventListener("pointermove", move);
+    bar.addEventListener("pointerup", up);
+  });
+  close.addEventListener("click", async () => {
+    const ok = await showModal({ title: "Remove this panel?", okLabel: "Remove" });
+    if (!ok) return;
+    const before = snap(shapes.get(id));
+    delShape(id);
+    pushUndo([{ id, before, after: null }]);
+  });
+}
+
+// bridge: pages inside embeds post {sketchpad:true, kind, label, value}
+window.addEventListener("message", (e) => {
+  const d = e.data;
+  if (!d || d.sketchpad !== true) return;
+  let embedId = null;
+  for (const [id, w] of embedWraps) {
+    if (w.iframe.contentWindow === e.source) embedId = id;
+  }
+  sendRaw({
+    t: "event",
+    kind: typeof d.kind === "string" ? d.kind : "button",
+    shapeId: embedId,
+    label: typeof d.label === "string" ? d.label : "",
+    value: d.value,
+  });
+  toast(`Sent: ${d.label || d.kind || "input"}`);
+});
 
 // ============================== selection helpers ==============================
 
@@ -671,7 +890,7 @@ function scaleShape(orig, anchor, s) {
   const sc = (v, a) => a + (v - a) * s;
   if (out.type === "stroke") {
     out.pts = orig.pts.map(([x, y, w]) => [sc(x, anchor.x), sc(y, anchor.y), w * s]);
-  } else if (["image", "button", "slider", "field", "link", "zone", "card", "choice", "toggle"].includes(out.type)) {
+  } else if (["image", "button", "slider", "field", "link", "zone", "card", "choice", "toggle", "embed"].includes(out.type)) {
     out.x = sc(orig.x, anchor.x);
     out.y = sc(orig.y, anchor.y);
     out.w = orig.w * s;
@@ -1455,6 +1674,8 @@ function setTool(t) {
   if (t !== "select") setSelected(null);
   for (const [k, b] of Object.entries(toolBtns)) b.classList.toggle("active", k === tool);
   canvas.style.cursor = { select: "default", pan: "grab", draw: "crosshair", erase: "cell", text: "text" }[t];
+  // embeds swallow pointers only when navigating/selecting; ink passes over them
+  embedLayer.classList.toggle("interactive", t === "select" || t === "pan");
 }
 
 // --- style panel ---

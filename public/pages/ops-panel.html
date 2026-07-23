@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Ops Panel</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, "SF Pro", "Segoe UI", sans-serif;
+    background: #131318;
+    color: #e8e8ee;
+    padding: 18px;
+    font-size: 13px;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .cell {
+    background: #1c1c23;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 10px;
+    padding: 10px 12px;
+  }
+  .cell .k {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    color: #7d7d89;
+    margin-bottom: 4px;
+  }
+  .cell .v {
+    font-size: 21px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .cell .v small { font-size: 11px; font-weight: 500; color: #7d7d89; }
+  .ok { color: #3ddc78; }
+  .warn { color: #f5a11a; }
+  .bad { color: #ff5d5a; }
+  .row { display: flex; gap: 10px; margin-top: 10px; }
+  .row .cell { flex: 1; }
+  table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+  th, td { text-align: left; padding: 5px 6px; font-size: 12px; }
+  th {
+    color: #7d7d89;
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  tr + tr td { border-top: 1px solid rgba(255, 255, 255, 0.04); }
+  td.num { font-variant-numeric: tabular-nums; text-align: right; }
+  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; }
+  .btns { display: flex; gap: 8px; margin-top: 12px; }
+  button {
+    flex: 1;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: #23232c;
+    color: #e8e8ee;
+    border-radius: 8px;
+    padding: 10px 0;
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  button:active { background: #2e2e3a; }
+  button.primary { background: #1a6ee0; border-color: #1a6ee0; }
+  button.danger { background: transparent; border-color: #ff5d5a; color: #ff5d5a; }
+</style>
+</head>
+<body>
+  <div class="grid">
+    <div class="cell"><div class="k">Server</div><div class="v ok">LIVE</div></div>
+    <div class="cell"><div class="k">Boards</div><div class="v">2</div></div>
+    <div class="cell"><div class="k">Devices</div><div class="v">5</div></div>
+    <div class="cell"><div class="k">Events today</div><div class="v">47</div></div>
+  </div>
+
+  <div class="row">
+    <div class="cell">
+      <div class="k">Recent activity</div>
+      <table>
+        <tr><th>Time</th><th>Kind</th><th>What</th><th class="num">Val</th></tr>
+        <tr><td>04:37</td><td><span class="dot ok" style="background:#3ddc78"></span>button</td><td>Keep going</td><td class="num">—</td></tr>
+        <tr><td>04:36</td><td><span class="dot" style="background:#1a6ee0"></span>slider</td><td>Closeness</td><td class="num">8</td></tr>
+        <tr><td>04:36</td><td><span class="dot ok" style="background:#3ddc78"></span>button</td><td>Submit</td><td class="num">—</td></tr>
+        <tr><td>02:22</td><td><span class="dot warn" style="background:#f5a11a"></span>diag</td><td>palm drops</td><td class="num">6</td></tr>
+      </table>
+    </div>
+    <div class="cell" style="max-width: 38%">
+      <div class="k">This panel is real HTML</div>
+      <p style="color:#9a9aa6; line-height:1.5; margin-top:4px; font-size:12px">
+        Dense grids, tables, tabular numbers — anything HTML can do — living
+        inside the canvas. Pan and zoom; it comes along. The buttons below
+        post straight into the agent event feed.
+      </p>
+      <div class="btns">
+        <button class="primary" data-sk-label="Ship it">Ship it</button>
+        <button data-sk-label="Hold">Hold</button>
+        <button class="danger" data-sk-label="Rollback">Rollback</button>
+      </div>
+    </div>
+  </div>
+  <script src="/pages/sketchpad-bridge.js"></script>
+</body>
+</html>
