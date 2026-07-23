@@ -77,6 +77,9 @@ function ensureBoard(convId, boardId, name) {
     b = { id: boardId, name: name || boardId, created: Date.now() };
     c.boards.push(b);
     saveRegistry();
+  } else if (name && name !== b.name) {
+    b.name = name; // rename
+    saveRegistry();
   }
   return b;
 }
@@ -300,6 +303,19 @@ const server = http.createServer((req, res) => {
     if (!boardMatch[3] && req.method === "GET") {
       return json(res, 200, { key, shapes: [...room.shapes.values()] });
     }
+    if (!boardMatch[3] && req.method === "DELETE") {
+      broadcast(room, { t: "boardDeleted" });
+      for (const client of room.clients) client.close();
+      rooms.delete(key);
+      try { fs.rmSync(boardFile(key), { force: true }); } catch {}
+      const c = findConv(boardMatch[1]);
+      if (c) {
+        c.boards = c.boards.filter((b) => b.id !== boardMatch[2]);
+        saveRegistry();
+      }
+      console.log(`[board] deleted ${key}`);
+      return json(res, 200, { ok: true });
+    }
     if (boardMatch[3] && req.method === "POST") {
       readBody(req, res, MAX_JSON, (buf) => {
         try {
@@ -358,7 +374,9 @@ wss.on("connection", (ws, req) => {
   const raw = query.get("room") || "sketchpad/main";
   const [conv, board] = raw.split("/");
   const key = `${slug(conv)}/${slug(board || "main")}`;
-  ensureBoard(key.split("/")[0], key.split("/")[1]);
+  // NOTE: joining does NOT register the board — otherwise stale clients
+  // resurrect deleted boards on reconnect. Registration happens via the API
+  // and the board bar only.
   const room = getRoom(key);
   room.clients.add(ws);
   console.log(`[ws] join ${key} from ${req.socket.remoteAddress} (${room.clients.size} online)`);

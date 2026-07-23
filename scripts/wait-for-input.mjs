@@ -5,10 +5,12 @@
  *
  * Usage:
  *   node wait-for-input.mjs [--board conv/board] [--shape id[,id...]]
- *                           [--count n] [--timeout-min m] [--server url]
+ *                           [--kinds button,slider,field] [--count n]
+ *                           [--timeout-min m] [--server url]
  *
  *   --board        only events from this board (default: any)
- *   --shape        only presses of these shape ids (default: any button)
+ *   --shape        only these shape ids (default: any)
+ *   --kinds        event kinds to wake on (default: button)
  *   --count        how many events to collect before exiting (default 1)
  *   --timeout-min  give up after m minutes (default: wait forever)
  *
@@ -24,6 +26,7 @@ const opt = (name, def) => {
 const SERVER = opt("server", "http://localhost:4747");
 const BOARD = opt("board", null);
 const SHAPES = opt("shape", null)?.split(",") || null;
+const KINDS = (opt("kinds", "button")).split(",");
 const COUNT = Number(opt("count", 1));
 const TIMEOUT_MS = Number(opt("timeout-min", 0)) * 60_000;
 
@@ -50,7 +53,7 @@ for (;;) {
     const res = await fetch(`${SERVER}/api/events?since=${since}`);
     const { now, events } = await res.json();
     for (const e of events) {
-      if (e.kind !== "button") continue;
+      if (!KINDS.includes(e.kind)) continue;
       if (BOARD && e.board !== BOARD) continue;
       if (SHAPES && !SHAPES.includes(e.shapeId)) continue;
       got++;

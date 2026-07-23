@@ -119,6 +119,9 @@ function connect() {
       dirty = true;
     } else if (msg.t === "presence") {
       setOnline(msg.online);
+    } else if (msg.t === "boardDeleted") {
+      toast("This board was deleted");
+      setTimeout(() => goTo(ROOM.conv, "main"), 800);
     }
   };
 }
@@ -254,7 +257,8 @@ function getBBox(s) {
     const r = maxW / 2;
     return { x: minX - r, y: minY - r, w: maxX - minX + maxW, h: maxY - minY + maxW };
   }
-  if (s.type === "image" || s.type === "button") return { x: s.x, y: s.y, w: s.w, h: s.h };
+  if (["image", "button", "slider", "field", "link", "zone"].includes(s.type))
+    return { x: s.x, y: s.y, w: s.w, h: s.h };
   if (s.type === "text") {
     const m = textMetrics(s);
     return { x: s.x, y: s.y, w: m.w, h: m.h };
@@ -271,9 +275,10 @@ function distToSegment(p, a, b) {
   return Math.hypot(px, py);
 }
 
-function hitShape(pt, pad) {
+function hitShape(pt, pad, { includeZones = false } = {}) {
   const ordered = [...shapes.values()].sort((a, b) => (b.z || 0) - (a.z || 0));
   for (const s of ordered) {
+    if (s.type === "zone" && !includeZones) continue; // zones are draw-through
     if (s.type === "stroke") {
       const b = getBBox(s);
       if (pt.x < b.x - pad || pt.x > b.x + b.w + pad || pt.y < b.y - pad || pt.y > b.y + b.h + pad) continue;
@@ -300,6 +305,15 @@ function hitShape(pt, pad) {
 }
 
 // ============================== rendering ==============================
+
+const FONT = '-apple-system, "SF Pro", "Segoe UI", sans-serif';
+
+// rounded-rect path helper (roundRect isn't on every WebKit yet)
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, y, w, h, r);
+  else ctx.rect(x, y, w, h);
+}
 
 const imageCache = new Map(); // src -> {img, ready, bitmap}
 
@@ -430,9 +444,7 @@ function render() {
       }
     } else if (s.type === "button") {
       const r = Math.min(14, s.h * 0.28);
-      ctx.beginPath();
-      if (ctx.roundRect) ctx.roundRect(s.x, s.y, s.w, s.h, r);
-      else ctx.rect(s.x, s.y, s.w, s.h);
+      rr(s.x, s.y, s.w, s.h, r);
       ctx.fillStyle = s.color || "#1a6ee0";
       ctx.fill();
       if (s.id === pressedButtonId) {
@@ -440,11 +452,87 @@ function render() {
         ctx.fill();
       }
       ctx.fillStyle = "#ffffff";
-      ctx.font = `600 ${s.h * 0.38}px -apple-system, "SF Pro", "Segoe UI", sans-serif`;
+      ctx.font = `600 ${s.h * 0.38}px ${FONT}`;
       ctx.textBaseline = "middle";
       ctx.textAlign = "center";
       ctx.fillText(s.label || "Button", s.x + s.w / 2, s.y + s.h / 2 + s.h * 0.02);
       ctx.textAlign = "start";
+    } else if (s.type === "link") {
+      const r = Math.min(14, s.h * 0.28);
+      rr(s.x, s.y, s.w, s.h, r);
+      ctx.fillStyle = "rgba(26,110,224,0.07)";
+      ctx.fill();
+      ctx.strokeStyle = s.color || "#1a6ee0";
+      ctx.lineWidth = Math.max(2, s.h * 0.035);
+      rr(s.x, s.y, s.w, s.h, r);
+      ctx.stroke();
+      ctx.fillStyle = s.color || "#1a6ee0";
+      ctx.font = `600 ${s.h * 0.34}px ${FONT}`;
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "center";
+      ctx.fillText(`${s.label || "Open"}  \u2197`, s.x + s.w / 2, s.y + s.h / 2 + s.h * 0.02);
+      ctx.textAlign = "start";
+    } else if (s.type === "slider") {
+      const min = s.min ?? 0, max = s.max ?? 100, val = s.value ?? min;
+      const t = (val - min) / (max - min || 1);
+      ctx.fillStyle = "#3c3c46";
+      ctx.font = `600 ${s.h * 0.3}px ${FONT}`;
+      ctx.textBaseline = "top";
+      ctx.textAlign = "start";
+      ctx.fillText(s.label || "", s.x, s.y);
+      ctx.textAlign = "end";
+      ctx.fillText(String(val), s.x + s.w, s.y);
+      ctx.textAlign = "start";
+      const pad = s.h * 0.22;
+      const ty = s.y + s.h * 0.72, th = s.h * 0.14;
+      rr(s.x + pad, ty - th / 2, s.w - pad * 2, th, th / 2);
+      ctx.fillStyle = "#d9d9e0";
+      ctx.fill();
+      const tx = s.x + pad + t * (s.w - pad * 2);
+      rr(s.x + pad, ty - th / 2, tx - (s.x + pad), th, th / 2);
+      ctx.fillStyle = s.color || "#1a6ee0";
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(tx, ty, s.h * 0.2, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+      ctx.strokeStyle = "#b9b9c4";
+      ctx.lineWidth = Math.max(1, s.h * 0.02);
+      ctx.stroke();
+    } else if (s.type === "field") {
+      if (s.id === editingTextId) continue;
+      ctx.fillStyle = "#6b6b74";
+      ctx.font = `600 ${s.h * 0.22}px ${FONT}`;
+      ctx.textBaseline = "bottom";
+      ctx.fillText(s.label || "", s.x + s.h * 0.08, s.y - s.h * 0.06);
+      rr(s.x, s.y, s.w, s.h, Math.min(12, s.h * 0.2));
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+      ctx.strokeStyle = "#c9c9d4";
+      ctx.lineWidth = Math.max(1.5, s.h * 0.025);
+      rr(s.x, s.y, s.w, s.h, Math.min(12, s.h * 0.2));
+      ctx.stroke();
+      ctx.textBaseline = "middle";
+      if (s.value) {
+        ctx.fillStyle = "#1d1d21";
+        ctx.font = `500 ${s.h * 0.34}px ${FONT}`;
+        ctx.fillText(s.value.split("\n")[0], s.x + s.h * 0.25, s.y + s.h / 2);
+      } else {
+        ctx.fillStyle = "#a8a8b2";
+        ctx.font = `400 ${s.h * 0.32}px ${FONT}`;
+        ctx.fillText("Tap to type\u2026", s.x + s.h * 0.25, s.y + s.h / 2);
+      }
+    } else if (s.type === "zone") {
+      ctx.strokeStyle = "rgba(29,29,33,0.22)";
+      ctx.lineWidth = 1.5 / camera.z < 1.5 ? 1.5 : 1.5 / camera.z;
+      ctx.setLineDash([10, 7]);
+      rr(s.x, s.y, s.w, s.h, 18);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#8a8a94";
+      ctx.font = `700 ${s.labelSize || 17}px ${FONT}`;
+      ctx.textBaseline = "bottom";
+      ctx.fillText((s.label || "").toUpperCase(), s.x + 6, s.y - 8);
     }
   }
 
@@ -500,7 +588,7 @@ function scaleShape(orig, anchor, s) {
   const sc = (v, a) => a + (v - a) * s;
   if (out.type === "stroke") {
     out.pts = orig.pts.map(([x, y, w]) => [sc(x, anchor.x), sc(y, anchor.y), w * s]);
-  } else if (out.type === "image" || out.type === "button") {
+  } else if (["image", "button", "slider", "field", "link", "zone"].includes(out.type)) {
     out.x = sc(orig.x, anchor.x);
     out.y = sc(orig.y, anchor.y);
     out.w = orig.w * s;
@@ -622,13 +710,21 @@ canvas.addEventListener("pointerdown", (e) => {
 
   const world = toWorld(e.clientX, e.clientY);
 
-  // buttons are pressable with any inking/nav tool (select still moves them)
+  // interactive shapes work with any inking/nav tool (select still moves them)
   if (tool !== "select" && tool !== "erase") {
     const hb = hitShape(world, 0);
-    if (hb && hb.type === "button") {
+    if (hb && (hb.type === "button" || hb.type === "link" || hb.type === "field")) {
       gesture = { type: "press", pointerId: e.pointerId, shape: hb, cancelOnPinch: e.pointerType === "touch" };
-      pressedButtonId = hb.id;
+      if (hb.type === "button") pressedButtonId = hb.id;
       dirty = true;
+      return;
+    }
+    if (hb && hb.type === "slider") {
+      gesture = {
+        type: "slide", pointerId: e.pointerId, shape: hb,
+        before: snap(hb), lastSync: 0, cancelOnPinch: e.pointerType === "touch",
+      };
+      setSliderValue(hb, world.x);
       return;
     }
   }
@@ -664,7 +760,7 @@ canvas.addEventListener("pointerdown", (e) => {
       };
       return;
     }
-    const hit = hitShape(world, 6 / camera.z);
+    const hit = hitShape(world, 6 / camera.z, { includeZones: true });
     if (hit) {
       setSelected(hit.id);
       gesture = {
@@ -739,6 +835,9 @@ canvas.addEventListener("pointermove", (e) => {
   } else if (gesture.type === "erase") {
     eraseAt(gesture.prev, world, gesture);
     gesture.prev = world;
+  } else if (gesture.type === "slide") {
+    setSliderValue(shapes.get(gesture.shape.id) || gesture.shape, world.x);
+    throttledSync(gesture, shapes.get(gesture.shape.id));
   } else if (gesture.type === "pan") {
     camera.x -= (e.clientX - gesture.prev.x) / camera.z;
     camera.y -= (e.clientY - gesture.prev.y) / camera.z;
@@ -816,10 +915,41 @@ function endGesture(e) {
     dirty = true;
     const world = toWorld(e.clientX, e.clientY);
     const b = getBBox(g.shape);
-    if (world.x >= b.x && world.x <= b.x + b.w && world.y >= b.y && world.y <= b.y + b.h) {
-      sendRaw({ t: "event", kind: "button", shapeId: g.shape.id, label: g.shape.label || "" });
-      toast(`Sent: ${g.shape.label || "button"}`);
+    const inside =
+      world.x >= b.x && world.x <= b.x + b.w && world.y >= b.y && world.y <= b.y + b.h;
+    if (inside) {
+      if (g.shape.type === "button") {
+        sendRaw({ t: "event", kind: "button", shapeId: g.shape.id, label: g.shape.label || "" });
+        toast(`Sent: ${g.shape.label || "button"}`);
+      } else if (g.shape.type === "link") {
+        window.open(g.shape.url, "_blank");
+      } else if (g.shape.type === "field") {
+        openFieldEditor(g.shape.id);
+      }
     }
+  } else if (g.type === "slide") {
+    const after = shapes.get(g.shape.id);
+    if (after) {
+      sendOps([{ op: "put", shape: after }]);
+      pushUndo([{ id: after.id, before: g.before, after: snap(after) }]);
+      sendRaw({
+        t: "event", kind: "slider", shapeId: after.id,
+        label: after.label || "", value: after.value,
+      });
+      toast(`${after.label || "Slider"}: ${after.value}`);
+    }
+  }
+}
+
+function setSliderValue(s, wx) {
+  const pad = s.h * 0.22;
+  const t = Math.min(1, Math.max(0, (wx - (s.x + pad)) / (s.w - pad * 2 || 1)));
+  const min = s.min ?? 0, max = s.max ?? 100;
+  const v = Math.round(min + t * (max - min));
+  if (v !== s.value) {
+    s.value = v;
+    shapes.set(s.id, s);
+    dirty = true;
   }
 }
 canvas.addEventListener("pointerup", endGesture);
@@ -848,6 +978,14 @@ function finalizeGesture() {
   if (g.type === "press") {
     pressedButtonId = null;
     dirty = true;
+    return;
+  }
+  if (g.type === "slide") {
+    const after = shapes.get(g.shape.id);
+    if (after) {
+      sendOps([{ op: "put", shape: after }]);
+      pushUndo([{ id: after.id, before: g.before, after: snap(after) }]);
+    }
     return;
   }
   if (g.type === "draw") {
@@ -981,6 +1119,7 @@ function openTextEditor(id, worldPos) {
 }
 
 function autosizeEditor() {
+  if (editorContext?.fieldId) return; // fields keep their fixed box
   textEditor.style.width = "30px";
   textEditor.style.height = "10px";
   textEditor.style.width = Math.min(textEditor.scrollWidth + 24, window.innerWidth * 0.9) + "px";
@@ -994,6 +1133,26 @@ textEditor.addEventListener("keydown", (e) => {
 });
 textEditor.addEventListener("pointerdown", (e) => e.stopPropagation());
 
+// tap-to-type input fields reuse the text editor overlay
+function openFieldEditor(id) {
+  commitTextEditor();
+  const shape = shapes.get(id);
+  if (!shape) return;
+  editorContext = { fieldId: id, before: snap(shape) };
+  editingTextId = id;
+  dirty = true;
+  const screen = toScreen(shape.x, shape.y);
+  textEditor.value = shape.value || "";
+  textEditor.style.display = "block";
+  textEditor.style.left = screen.x + "px";
+  textEditor.style.top = screen.y + "px";
+  textEditor.style.width = shape.w * camera.z + "px";
+  textEditor.style.height = shape.h * camera.z + "px";
+  textEditor.style.fontSize = shape.h * 0.34 * camera.z + "px";
+  textEditor.style.color = "#1d1d21";
+  textEditor.focus();
+}
+
 function commitTextEditor() {
   if (!editorContext) return;
   const ecx = editorContext;
@@ -1002,6 +1161,19 @@ function commitTextEditor() {
   textEditor.style.display = "none";
   const text = textEditor.value.replace(/\s+$/, "");
   dirty = true;
+
+  if (ecx.fieldId) {
+    const shape = shapes.get(ecx.fieldId);
+    if (!shape) return;
+    const after = { ...shape, value: text };
+    putShape(after);
+    pushUndo([{ id: shape.id, before: ecx.before, after: snap(after) }]);
+    sendRaw({
+      t: "event", kind: "field", shapeId: shape.id,
+      label: shape.label || "", value: text,
+    });
+    return;
+  }
 
   if (!text) {
     if (ecx.id) { delShape(ecx.id); pushUndo([{ id: ecx.id, before: ecx.before, after: null }]); }
@@ -1455,23 +1627,28 @@ const modalTitle = document.getElementById("modalTitle");
 const modalInput = document.getElementById("modalInput");
 const modalOk = document.getElementById("modalOk");
 const modalCancel = document.getElementById("modalCancel");
+const modalAlt = document.getElementById("modalAlt");
 
-function showModal({ title, input = false, value = "", okLabel = "OK" }) {
+// resolves: string/true = OK, {alt:true} = alt (destructive) button, null = cancel
+function showModal({ title, input = false, value = "", okLabel = "OK", altLabel = null }) {
   return new Promise((resolve) => {
     modalTitle.textContent = title;
     modalInput.style.display = input ? "block" : "none";
     modalInput.value = value;
     modalOk.textContent = okLabel;
+    modalAlt.style.display = altLabel ? "block" : "none";
+    if (altLabel) modalAlt.textContent = altLabel;
     modalOverlay.classList.add("open");
     if (input) setTimeout(() => modalInput.focus(), 60);
     const done = (result) => {
       modalOverlay.classList.remove("open");
-      modalOk.onclick = modalCancel.onclick = modalOverlay.onclick = null;
+      modalOk.onclick = modalCancel.onclick = modalOverlay.onclick = modalAlt.onclick = null;
       modalInput.onkeydown = null;
       resolve(result);
     };
     modalOk.onclick = () => done(input ? modalInput.value.trim() || null : true);
     modalCancel.onclick = () => done(null);
+    modalAlt.onclick = () => done({ alt: true });
     modalOverlay.onclick = (e) => {
       if (e.target === modalOverlay) done(null);
     };
@@ -1522,7 +1699,44 @@ async function loadBoardBar() {
     const t = document.createElement("button");
     t.className = "tab" + (b.id === ROOM.board ? " active" : "");
     t.textContent = b.name;
-    t.addEventListener("click", () => goTo(conv.id, b.id));
+
+    // tap switches; long-press (550ms) opens rename/delete
+    let pressTimer = null;
+    let longPressed = false;
+    t.addEventListener("pointerdown", () => {
+      longPressed = false;
+      pressTimer = setTimeout(async () => {
+        longPressed = true;
+        const res = await showModal({
+          title: `Board \u201C${b.name}\u201D`,
+          input: true,
+          value: b.name,
+          okLabel: "Rename",
+          altLabel: "Delete",
+        });
+        if (res && res.alt) {
+          const sure = await showModal({
+            title: `Delete \u201C${b.name}\u201D and everything on it?`,
+            okLabel: "Delete board",
+          });
+          if (!sure) return;
+          await fetch(`/api/board/${conv.id}/${b.id}`, { method: "DELETE" });
+          if (b.id === ROOM.board) goTo(conv.id, "main");
+          else loadBoardBar();
+        } else if (typeof res === "string" && res !== b.name) {
+          await api("/api/boards", { conversation: conv.id, id: b.id, name: res });
+          loadBoardBar();
+        }
+      }, 550);
+    });
+    const cancelPress = () => clearTimeout(pressTimer);
+    t.addEventListener("pointerup", cancelPress);
+    t.addEventListener("pointerleave", cancelPress);
+    t.addEventListener("pointercancel", cancelPress);
+    t.addEventListener("click", () => {
+      if (!longPressed) goTo(conv.id, b.id);
+    });
+    t.addEventListener("contextmenu", (e) => e.preventDefault());
     boardTabs.appendChild(t);
   }
 }
