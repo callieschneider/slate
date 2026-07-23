@@ -227,82 +227,118 @@
   }
   #statusDot.on { background: var(--accent); }
 
-  /* ---------- top chip + sidebar ---------- */
-  #topChip {
+  /* ---------- board bar (top-left, always visible) ---------- */
+  #boardBar {
     top: calc(env(safe-area-inset-top, 0px) + 10px);
     left: 12px;
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 14px 4px 4px;
+    gap: 4px;
+    padding: 5px 6px;
     z-index: 25;
+    max-width: calc(100vw - 24px);
   }
-  #topChip .btn { width: 38px; height: 38px; }
-  #boardName {
-    font-size: 13px;
-    font-weight: 600;
-    white-space: nowrap;
-  }
-  #sidebar {
-    top: 0;
-    left: 0;
-    bottom: 0;
-    width: 290px;
-    border-radius: 0 var(--radius) var(--radius) 0;
-    transform: translateX(-105%);
-    transition: transform 0.22s ease;
-    z-index: 35;
-    padding: calc(env(safe-area-inset-top, 0px) + 14px) 12px 20px;
-    overflow-y: auto;
-  }
-  #sidebar.open { transform: none; }
-  #sidebar h1 {
-    font-size: 16px;
-    font-weight: 700;
-    margin: 4px 6px 2px;
-  }
-  .convRow {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin: 16px 6px 4px;
-  }
-  .convRow span {
-    font-size: 11.5px;
-    font-weight: 700;
-    letter-spacing: 1.2px;
-    text-transform: uppercase;
-    color: rgba(255, 255, 255, 0.45);
-  }
-  .miniAdd {
+  #convBtn {
     border: none;
     background: transparent;
-    color: rgba(255, 255, 255, 0.5);
-    font-size: 16px;
+    color: rgba(255, 255, 255, 0.55);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+    padding: 9px 10px;
     cursor: pointer;
-    padding: 2px 6px;
+    border-radius: 10px;
+    flex: none;
+    white-space: nowrap;
+    -webkit-tap-highlight-color: transparent;
   }
-  .miniAdd:hover { color: #fff; }
-  .boardItem {
-    padding: 9px 12px;
+  #convBtn:hover { background: var(--btn-bg-hover); color: #fff; }
+  #boardTabs {
+    display: flex;
+    gap: 4px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  #boardTabs::-webkit-scrollbar { display: none; }
+  .tab {
+    border: none;
+    background: var(--btn-bg);
+    color: var(--text);
+    font-size: 13.5px;
+    font-weight: 500;
+    padding: 9px 15px;
+    border-radius: 10px;
+    cursor: pointer;
+    white-space: nowrap;
+    flex: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .tab.active { background: var(--btn-bg-active); font-weight: 700; }
+  #addBoardBtn { width: 38px; height: 38px; font-size: 19px; }
+
+  /* ---------- anchored menu ---------- */
+  #convMenu {
+    position: fixed;
+    display: none;
+    z-index: 40;
+    padding: 6px;
+    min-width: 230px;
+    max-height: 60vh;
+    overflow-y: auto;
+  }
+  #convMenu.open { display: block; }
+  .menuItem {
+    padding: 11px 13px;
     border-radius: 10px;
     font-size: 14px;
     cursor: pointer;
+    color: var(--text);
+    -webkit-tap-highlight-color: transparent;
   }
-  .boardItem:hover { background: var(--btn-bg-hover); }
-  .boardItem.active { background: var(--btn-bg-active); font-weight: 600; }
-  #newConvBtn {
-    margin: 20px 6px 0;
-    width: calc(100% - 12px);
-    padding: 10px;
-    border: 1px dashed rgba(255, 255, 255, 0.25);
+  .menuItem:hover { background: var(--btn-bg-hover); }
+  .menuItem.active { background: var(--btn-bg-active); font-weight: 600; }
+  .menuItem.muted { color: rgba(255, 255, 255, 0.55); }
+
+  /* ---------- modal (confirm/prompt replacement) ---------- */
+  #modalOverlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(10, 10, 14, 0.45);
+    z-index: 50;
+    display: none;
+    align-items: center;
+    justify-content: center;
+  }
+  #modalOverlay.open { display: flex; }
+  #modal { position: relative; width: min(340px, 86vw); padding: 20px 18px; }
+  #modalTitle { font-size: 15px; font-weight: 600; margin-bottom: 14px; }
+  #modalInput {
+    width: 100%;
+    padding: 10px 12px;
     border-radius: 10px;
-    background: transparent;
-    color: rgba(255, 255, 255, 0.6);
-    font-size: 13px;
-    cursor: pointer;
+    border: 1px solid var(--panel-border);
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--text);
+    font-size: 15px;
+    outline: none;
+    margin-bottom: 14px;
+    display: none;
   }
-  #newConvBtn:hover { color: #fff; border-color: rgba(255, 255, 255, 0.5); }
+  #modalBtns { display: flex; gap: 8px; justify-content: flex-end; }
+  .modalBtn {
+    border: none;
+    border-radius: 10px;
+    padding: 10px 16px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    background: var(--btn-bg);
+    color: var(--text);
+    -webkit-tap-highlight-color: transparent;
+  }
+  .modalBtn.primary { background: var(--accent); color: #fff; }
 
   /* ---------- text editor overlay ---------- */
   #textEditor {
@@ -347,14 +383,23 @@
 <body>
 <canvas id="canvas"></canvas>
 
-<div class="panel" id="topChip">
-  <button class="btn" id="sidebarToggle" title="Boards">
-    <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
-  </button>
-  <div id="boardName"></div>
+<div class="panel" id="boardBar">
+  <button id="convBtn"></button>
+  <div id="boardTabs"></div>
+  <button class="btn" id="addBoardBtn" title="New board">+</button>
 </div>
+<div class="panel" id="convMenu"></div>
 
-<div class="panel" id="sidebar"></div>
+<div id="modalOverlay">
+  <div class="panel" id="modal">
+    <div id="modalTitle"></div>
+    <input id="modalInput" autocapitalize="off" autocorrect="off" />
+    <div id="modalBtns">
+      <button class="modalBtn" id="modalCancel">Cancel</button>
+      <button class="modalBtn primary" id="modalOk">OK</button>
+    </div>
+  </div>
+</div>
 
 <div class="panel" id="dock">
   <div class="grip" data-drag="dock">&#8226;&#8226;&#8226;</div>
