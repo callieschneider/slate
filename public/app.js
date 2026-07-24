@@ -2378,13 +2378,39 @@ function showModal({ title, input = false, value = "", color = null, okLabel = "
   });
 }
 
-// iOS has no vibration API, but toggling a native switch control fires a real
-// haptic tick (iOS 17.4+). Harmless no-op everywhere else.
+// Feedback ticks. iOS exposes no vibration API; the switch-toggle haptic
+// loophole (iOS 17.4) is patched on modern versions, so we fire it
+// synchronously as a best effort AND play a very quiet audible tick so
+// detents are perceivable either way.
 const hapticSwitch = document.getElementById("hapticSwitch");
-function haptic(n = 1) {
+let audioCtx = null;
+
+function audioTick(strong) {
   try {
-    for (let i = 0; i < n; i++) setTimeout(() => hapticSwitch.click(), i * 70);
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    const t = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.frequency.value = strong ? 950 : 1500;
+    g.gain.setValueAtTime(strong ? 0.1 : 0.045, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.03);
+    osc.connect(g);
+    g.connect(audioCtx.destination);
+    osc.start(t);
+    osc.stop(t + 0.035);
   } catch {}
+}
+
+function haptic(n = 1) {
+  try { hapticSwitch.click(); } catch {} // synchronous: only chance of a real buzz
+  audioTick(n > 1);
+  if (n > 1) {
+    setTimeout(() => {
+      try { hapticSwitch.click(); } catch {}
+      audioTick(true);
+    }, 70);
+  }
 }
 
 // ============================== board tree: projects & boards ==============================
