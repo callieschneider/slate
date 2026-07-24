@@ -288,6 +288,15 @@ function getBBox(s) {
     const r = maxW / 2;
     return { x: minX - r, y: minY - r, w: maxX - minX + maxW, h: maxY - minY + maxW };
   }
+  if (s.type === "geo") {
+    const pad = (s.strokeW || 2) / 2;
+    return {
+      x: Math.min(s.x, s.x + s.w) - pad,
+      y: Math.min(s.y, s.y + s.h) - pad,
+      w: Math.abs(s.w) + pad * 2,
+      h: Math.abs(s.h) + pad * 2,
+    };
+  }
   if (["image", "button", "slider", "field", "link", "zone", "card", "choice", "toggle", "embed"].includes(s.type))
     return { x: s.x, y: s.y, w: s.w, h: s.h };
   if (s.type === "text") {
@@ -502,6 +511,42 @@ function applyCamera() {
 function renderShapes(list) {
   for (const s of list) {
     if (s.chrome === "skin") { drawSkinDynamic(s); continue; }
+    if (s.type === "geo") {
+      ctx.lineWidth = Math.max(s.strokeW || 2, 0.5 / camera.z);
+      ctx.strokeStyle = ink(s.color);
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      if (s.geo === "line" || s.geo === "arrow") {
+        ctx.beginPath();
+        ctx.moveTo(s.x, s.y);
+        ctx.lineTo(s.x + s.w, s.y + s.h);
+        ctx.stroke();
+        if (s.geo === "arrow") {
+          const ang = Math.atan2(s.h, s.w);
+          const len = Math.max(ctx.lineWidth * 3.5, 10 / camera.z);
+          const ex = s.x + s.w, ey = s.y + s.h;
+          ctx.beginPath();
+          ctx.moveTo(ex, ey);
+          ctx.lineTo(ex - len * Math.cos(ang - 0.5), ey - len * Math.sin(ang - 0.5));
+          ctx.moveTo(ex, ey);
+          ctx.lineTo(ex - len * Math.cos(ang + 0.5), ey - len * Math.sin(ang + 0.5));
+          ctx.stroke();
+        }
+      } else {
+        ctx.beginPath();
+        if (s.geo === "ellipse") {
+          ctx.ellipse(s.x + s.w / 2, s.y + s.h / 2, Math.abs(s.w / 2), Math.abs(s.h / 2), 0, 0, Math.PI * 2);
+        } else {
+          ctx.rect(Math.min(s.x, s.x + s.w), Math.min(s.y, s.y + s.h), Math.abs(s.w), Math.abs(s.h));
+        }
+        if (s.fill) {
+          ctx.fillStyle = ink(s.fill);
+          ctx.fill();
+        }
+        ctx.stroke();
+      }
+      continue;
+    }
     if (s.type === "stroke") drawStroke(s);
     else if (s.type === "image") {
       const entry = getImage(s.src);
@@ -903,11 +948,12 @@ function scaleShape(orig, anchor, s) {
   const sc = (v, a) => a + (v - a) * s;
   if (out.type === "stroke") {
     out.pts = orig.pts.map(([x, y, w]) => [sc(x, anchor.x), sc(y, anchor.y), w * s]);
-  } else if (["image", "button", "slider", "field", "link", "zone", "card", "choice", "toggle", "embed"].includes(out.type)) {
+  } else if (["image", "button", "slider", "field", "link", "zone", "card", "choice", "toggle", "embed", "geo"].includes(out.type)) {
     out.x = sc(orig.x, anchor.x);
     out.y = sc(orig.y, anchor.y);
     out.w = orig.w * s;
     out.h = orig.h * s;
+    if (out.type === "geo") out.strokeW = (orig.strokeW || 2) * s;
   } else if (out.type === "text") {
     out.x = sc(orig.x, anchor.x);
     out.y = sc(orig.y, anchor.y);
@@ -932,10 +978,36 @@ let lastPenUp = 0;
 let gesture = null; // active gesture object
 let lastTap = { t: 0, x: 0, y: 0 };
 
-const brushWidth = (pressure) => {
-  const p = pressure > 0 ? pressure : 0.5;
+// two brush personalities: "marker" (steady, mild pressure) and "ink"
+// (fountain pen — hairlines at light pressure, swells when you lean in,
+// thins with speed, smoothed for the flowy look)
+let brushStyle = "marker"; // set from prefs after they load
+const inkState = { w: 0, t: 0, x: 0, y: 0 };
+
+function brushReset(ev) {
+  inkState.w = 0;
+  inkState.t = ev.timeStamp || performance.now();
+  inkState.x = ev.clientX;
+  inkState.y = ev.clientY;
+}
+
+function brushWidth(ev) {
+  const p = ev.pressure > 0 ? ev.pressure : 0.5;
+  if (brushStyle === "ink") {
+    const now = ev.timeStamp || performance.now();
+    const dt = Math.max(1, now - inkState.t);
+    const speed = Math.hypot(ev.clientX - inkState.x, ev.clientY - inkState.y) / dt;
+    inkState.t = now;
+    inkState.x = ev.clientX;
+    inkState.y = ev.clientY;
+    const pressureCurve = Math.pow(p, 1.6);
+    const speedFactor = Math.max(0.45, Math.min(1.15, 1.15 - speed * 0.35));
+    const target = sizePx * (0.12 + pressureCurve * 1.8) * speedFactor;
+    inkState.w = inkState.w ? inkState.w + (target - inkState.w) * 0.3 : target;
+    return inkState.w / camera.z;
+  }
   return (sizePx * (0.4 + p * 1.2)) / camera.z;
-};
+}
 
 const textSizePx = () => Math.min(80, Math.max(14, sizePx * 3.5));
 
@@ -1048,10 +1120,27 @@ canvas.addEventListener("pointerdown", (e) => {
     return;
   }
 
+  if (tool === "shape") {
+    const shape = {
+      id: uid(), type: "geo", z: zCounter++, geo: geoKind,
+      x: world.x, y: world.y, w: 0, h: 0,
+      color, fill: geoFill ? color : null,
+      strokeW: Math.max(1.5, sizePx * 0.6) / camera.z,
+    };
+    shapes.set(shape.id, shape);
+    gesture = {
+      type: "geo", pointerId: e.pointerId, shape, start: world,
+      lastSync: 0, cancelOnPinch: e.pointerType === "touch",
+    };
+    dirty = true;
+    return;
+  }
+
   if (tool === "draw") {
+    brushReset(e);
     const shape = {
       id: uid(), type: "stroke", z: zCounter++,
-      color, pts: [[world.x, world.y, brushWidth(e.pressure)]],
+      color, pts: [[world.x, world.y, brushWidth(e)]],
     };
     shapes.set(shape.id, shape);
     paintSegments(shape, 0); // ink appears immediately, no full repaint
@@ -1137,7 +1226,7 @@ canvas.addEventListener("pointermove", (e) => {
     const coalesced = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
     for (const ev of coalesced.length ? coalesced : [e]) {
       const w = toWorld(ev.clientX, ev.clientY);
-      gesture.shape.pts.push([w.x, w.y, brushWidth(ev.pressure)]);
+      gesture.shape.pts.push([w.x, w.y, brushWidth(ev)]);
     }
     if (dirty) {
       // a full repaint is queued anyway; it will include the whole stroke
@@ -1154,6 +1243,12 @@ canvas.addEventListener("pointermove", (e) => {
   } else if (gesture.type === "erase") {
     eraseAt(gesture.prev, world, gesture);
     gesture.prev = world;
+  } else if (gesture.type === "geo") {
+    const live = gesture.shape;
+    live.w = world.x - gesture.start.x;
+    live.h = world.y - gesture.start.y;
+    dirty = true;
+    throttledSync(gesture, live);
   } else if (gesture.type === "slide") {
     setSliderValue(shapes.get(gesture.shape.id) || gesture.shape, world.x);
     throttledSync(gesture, shapes.get(gesture.shape.id));
@@ -1210,6 +1305,21 @@ function endGesture(e) {
   if (g.type === "draw") {
     sendOps([{ op: "put", shape: g.shape }]);
     pushUndo([{ id: g.shape.id, before: null, after: snap(g.shape) }]);
+  } else if (g.type === "geo") {
+    const s = g.shape;
+    if (Math.abs(s.w) < 4 / camera.z && Math.abs(s.h) < 4 / camera.z) {
+      shapes.delete(s.id); // a tap, not a shape
+      dirty = true;
+    } else {
+      if (s.geo === "rect" || s.geo === "ellipse") {
+        // normalize negative drags
+        if (s.w < 0) { s.x += s.w; s.w = -s.w; }
+        if (s.h < 0) { s.y += s.h; s.h = -s.h; }
+      }
+      sendOps([{ op: "put", shape: s }]);
+      pushUndo([{ id: s.id, before: null, after: snap(s) }]);
+      dirty = true;
+    }
   } else if (g.type === "erase") {
     pushUndo(g.entries);
   } else if (g.type === "move") {
@@ -1367,7 +1477,7 @@ function finalizeGesture() {
     }
     return;
   }
-  if (g.type === "draw") {
+  if (g.type === "draw" || g.type === "geo") {
     sendOps([{ op: "put", shape: g.shape }]);
     pushUndo([{ id: g.shape.id, before: null, after: snap(g.shape) }]);
   } else if (g.type === "erase") {
@@ -1384,7 +1494,7 @@ function finalizeGesture() {
 // discard an accidental gesture (e.g. one-finger ink replaced by two-finger pinch)
 function cancelGesture() {
   if (!gesture) return;
-  if (gesture.type === "draw") delShape(gesture.shape.id);
+  if (gesture.type === "draw" || gesture.type === "geo") delShape(gesture.shape.id);
   if (gesture.type === "move" || gesture.type === "scale") {
     putShape(gesture.orig); // restore
   }
@@ -1649,6 +1759,15 @@ const ICONS = {
   select: '<svg viewBox="0 0 24 24"><path d="M5 3l14 9.3-6.2 1L15 20l-2.8 1.2-2.2-6.7L5 18z"/></svg>',
   pan: '<svg viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3"/></svg>',
   draw: '<svg viewBox="0 0 24 24"><path d="M17 3.5a2.6 2.6 0 1 1 3.7 3.7L7.5 20.4 3 21.5l1.1-4.5z"/></svg>',
+  shape: '<svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="10.5" height="10.5" rx="1.5"/><circle cx="15.5" cy="15.5" r="5"/></svg>',
+  brushMarker: '<svg viewBox="0 0 24 24"><path d="M5 19c3-1 3-4 5-6l5-5 2.5 2.5-5 5c-2 2-5 2-6 5z M14 6l3.5-3.5L21 6l-3.5 3.5z"/></svg>',
+  brushInk: '<svg viewBox="0 0 24 24"><path d="M12 3c-2 4-6 7.5-6 11a6 6 0 0 0 12 0c0-3.5-4-7-6-11z"/></svg>',
+  geoRect: '<svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1.5"/></svg>',
+  geoEllipse: '<svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8.5" ry="6"/></svg>',
+  geoLine: '<svg viewBox="0 0 24 24"><path d="M4 20L20 4"/></svg>',
+  geoArrow: '<svg viewBox="0 0 24 24"><path d="M4 20L20 4M20 4h-7M20 4v7"/></svg>',
+  fillOn: '<svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/></svg>',
+  fillOff: '<svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>',
   erase: '<svg viewBox="0 0 24 24"><path d="M7 20.5l-3.9-3.9a1.4 1.4 0 0 1 0-2L13.4 4.3a2 2 0 0 1 2.8 0l3.6 3.6a2 2 0 0 1 0 2.8l-9.9 9.8zM21 20.5H7M5.5 12l6 6"/></svg>',
   text: '<svg viewBox="0 0 24 24"><path d="M5 7V4h14v3M12 4v16M9 20h6"/></svg>',
   photo: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.8" cy="9.5" r="1.6"/><path d="M3 17l5.2-5.2 4 4L15 13l6 5.5"/></svg>',
@@ -1689,6 +1808,7 @@ const TOOLS = [
   ["select", "Select (V)"],
   ["pan", "Pan (P)"],
   ["draw", "Draw (D)"],
+  ["shape", "Shapes (R)"],
   ["erase", "Eraser (E)"],
   ["text", "Text (T)"],
 ];
@@ -1702,10 +1822,71 @@ function setTool(t) {
   tool = t;
   if (t !== "select") setSelected(null);
   for (const [k, b] of Object.entries(toolBtns)) b.classList.toggle("active", k === tool);
-  canvas.style.cursor = { select: "default", pan: "grab", draw: "crosshair", erase: "cell", text: "text" }[t];
+  canvas.style.cursor = { select: "default", pan: "grab", draw: "crosshair", shape: "crosshair", erase: "cell", text: "text" }[t];
   // embeds swallow pointers only when navigating/selecting; ink passes over them
   embedLayer.classList.toggle("interactive", t === "select" || t === "pan");
+  if (typeof renderOptionsUI === "function") renderOptionsUI();
 }
+
+// --- style panel: contextual tool options (brush style / shape kind / fill) ---
+const optionsSection = document.getElementById("optionsSection");
+brushStyle = prefs.brushStyle || "marker";
+let geoKind = prefs.geoKind || "rect";
+let geoFill = !!prefs.geoFill;
+
+function optBtn(icon, title, active, onClick) {
+  const b = document.createElement("button");
+  b.className = "sizebtn" + (active ? " active" : "");
+  b.innerHTML = `<svg viewBox="0 0 24 24" style="width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round">${ICONS[icon].replace(/<\/?svg[^>]*>/g, "")}</svg>`;
+  b.title = title;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+function renderOptionsUI() {
+  optionsSection.innerHTML = "";
+  if (tool === "draw") {
+    optionsSection.append(
+      optBtn("brushMarker", "Marker — steady line", brushStyle === "marker", () => {
+        brushStyle = "marker";
+        prefs.brushStyle = brushStyle;
+        savePrefs();
+        renderOptionsUI();
+      }),
+      optBtn("brushInk", "Ink — pressure & speed dynamics, great for writing", brushStyle === "ink", () => {
+        brushStyle = "ink";
+        prefs.brushStyle = brushStyle;
+        savePrefs();
+        renderOptionsUI();
+      })
+    );
+  } else if (tool === "shape") {
+    for (const [k, icon, title] of [
+      ["rect", "geoRect", "Rectangle"],
+      ["ellipse", "geoEllipse", "Ellipse"],
+      ["line", "geoLine", "Line"],
+      ["arrow", "geoArrow", "Arrow"],
+    ]) {
+      optionsSection.append(
+        optBtn(icon, title, geoKind === k, () => {
+          geoKind = k;
+          prefs.geoKind = k;
+          savePrefs();
+          renderOptionsUI();
+        })
+      );
+    }
+    optionsSection.append(
+      optBtn(geoFill ? "fillOn" : "fillOff", geoFill ? "Filled" : "Outline", geoFill, () => {
+        geoFill = !geoFill;
+        prefs.geoFill = geoFill;
+        savePrefs();
+        renderOptionsUI();
+      })
+    );
+  }
+}
+renderOptionsUI();
 
 // --- style panel: colors ---
 const colorSection = document.getElementById("colorSection");
@@ -1874,6 +2055,7 @@ function applyStyleToSelection() {
   if (!sel || !("color" in sel)) return;
   const before = snap(sel);
   const after = { ...sel, color };
+  if (sel.type === "geo" && sel.fill) after.fill = color; // filled shapes refill
   putShape(after);
   pushUndo([{ id: sel.id, before, after: snap(after) }]);
 }
@@ -2467,7 +2649,7 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     duplicateSelection();
   } else if (!mod) {
-    const map = { v: "select", p: "pan", d: "draw", e: "erase", t: "text" };
+    const map = { v: "select", p: "pan", d: "draw", r: "shape", e: "erase", t: "text" };
     if (map[e.key.toLowerCase()]) setTool(map[e.key.toLowerCase()]);
   }
 });
