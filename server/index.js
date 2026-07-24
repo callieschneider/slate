@@ -66,6 +66,9 @@ function ensureConversation(id, name) {
     c = { id, name: name || id, created: Date.now(), boards: [] };
     registry.conversations.push(c);
     saveRegistry();
+  } else if (name && name !== c.name) {
+    c.name = name; // rename
+    saveRegistry();
   }
   return c;
 }
@@ -278,6 +281,68 @@ const server = http.createServer((req, res) => {
       }
     });
     return;
+  }
+
+  // move a board to another conversation
+  if (url === "/api/boards/move" && req.method === "POST") {
+    readBody(req, res, MAX_JSON, (buf) => {
+      try {
+        const body = JSON.parse(buf.toString("utf8"));
+        const fromConv = slug(body.conversation);
+        const boardId = slug(body.board);
+        const toConv = slug(body.to);
+        const src = findConv(fromConv);
+        const b = src?.boards.find((x) => x.id === boardId);
+        if (!b) return json(res, 404, { error: "board not found" });
+        const dest = ensureConversation(toConv, body.toName || toConv);
+        let newId = boardId;
+        let n = 2;
+        while (dest.boards.some((x) => x.id === newId)) newId = `${boardId}-${n++}`;
+
+        const fromKey = `${fromConv}/${boardId}`;
+        const toKey = `${toConv}/${newId}`;
+        const room = rooms.get(fromKey);
+        if (room) {
+          persistRoom(room);
+          broadcast(room, { t: "boardMoved", conv: toConv, board: newId });
+          for (const client of room.clients) client.close();
+          rooms.delete(fromKey);
+        }
+        try {
+          if (fs.existsSync(boardFile(fromKey))) fs.renameSync(boardFile(fromKey), boardFile(toKey));
+        } catch {}
+        src.boards = src.boards.filter((x) => x.id !== boardId);
+        dest.boards.push({ ...b, id: newId });
+        saveRegistry();
+        console.log(`[board] moved ${fromKey} -> ${toKey}`);
+        json(res, 200, { ok: true, conversation: toConv, id: newId });
+      } catch (e) {
+        json(res, 400, { error: String(e.message) });
+      }
+    });
+    return;
+  }
+
+  // delete an entire conversation (and all of its boards)
+  const convMatch = url.match(/^\/api\/conversation\/([^/]+)$/);
+  if (convMatch && req.method === "DELETE") {
+    const cid = slug(convMatch[1]);
+    const c = findConv(cid);
+    if (!c) return json(res, 404, { error: "not found" });
+    for (const b of [...c.boards]) {
+      const key = `${cid}/${b.id}`;
+      const room = rooms.get(key);
+      if (room) {
+        broadcast(room, { t: "boardDeleted" });
+        for (const client of room.clients) client.close();
+        rooms.delete(key);
+      }
+      try { fs.rmSync(boardFile(key), { force: true }); } catch {}
+    }
+    registry.conversations = registry.conversations.filter((x) => x.id !== cid);
+    saveRegistry();
+    console.log(`[conv] deleted ${cid} (${c.boards.length} boards)`);
+    return json(res, 200, { ok: true });
   }
 
   if (url === "/api/boards" && req.method === "POST") {

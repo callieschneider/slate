@@ -150,6 +150,9 @@ function connect() {
     } else if (msg.t === "boardDeleted") {
       toast("This board was deleted");
       setTimeout(() => goTo(ROOM.conv, "main"), 800);
+    } else if (msg.t === "boardMoved") {
+      toast("This board moved projects");
+      setTimeout(() => goTo(msg.conv, msg.board), 600);
     }
   };
 }
@@ -1708,21 +1711,14 @@ function setTool(t) {
 const colorSection = document.getElementById("colorSection");
 const recentSection = document.getElementById("recentSection");
 const sizeSection = document.getElementById("sizeSection");
-const colorPicker = document.getElementById("colorPicker");
 
 let swatches = Array.isArray(prefs.swatches) && prefs.swatches.length === 6 ? [...prefs.swatches] : [...COLORS];
 let recents = Array.isArray(prefs.recents) ? [...prefs.recents] : [];
 
+// modal-based picker: iOS only opens the native color wheel from a real,
+// visible input the user taps themselves
 function pickColor(initial) {
-  return new Promise((resolve) => {
-    colorPicker.value = /^#[0-9a-fA-F]{6}$/.test(initial) ? initial : "#1a6ee0";
-    const onChange = () => {
-      colorPicker.removeEventListener("change", onChange);
-      resolve(colorPicker.value);
-    };
-    colorPicker.addEventListener("change", onChange);
-    colorPicker.click();
-  });
+  return showModal({ title: "Pick a color", color: initial || "#1a6ee0", okLabel: "Use" });
 }
 
 function setColor(c) {
@@ -1805,7 +1801,10 @@ sizeCustom.id = "sizeCustom";
 sizeCustom.title = "Drag up/down for any size";
 const sizeDot = document.createElement("div");
 sizeDot.className = "dot";
-sizeCustom.appendChild(sizeDot);
+const sizeNum = document.createElement("span");
+sizeNum.className = "sizeNum";
+sizeCustom.append(sizeDot, sizeNum);
+const sizeReadout = document.getElementById("sizeReadout");
 
 const presetBtns = [];
 for (const k of Object.keys(SIZES)) {
@@ -1825,9 +1824,10 @@ sizeSection.appendChild(sizeCustom);
 
 function updateSizeUI() {
   for (const [k, el] of presetBtns) el.classList.toggle("active", SIZES[k] === Math.round(sizePx));
-  const d = Math.max(3, Math.min(26, sizePx));
+  const d = Math.max(3, Math.min(22, sizePx));
   sizeDot.style.width = d + "px";
   sizeDot.style.height = d + "px";
+  sizeNum.textContent = Math.round(sizePx);
   sizeCustom.classList.toggle("active", !Object.values(SIZES).includes(Math.round(sizePx)));
   sizeCustom.title = `${Math.round(sizePx)}px — drag up/down`;
 }
@@ -1838,13 +1838,30 @@ sizeCustom.addEventListener("pointerdown", (e) => {
   try { sizeCustom.setPointerCapture(e.pointerId); } catch {}
   const startY = e.clientY;
   const startSize = sizePx;
+  const presets = Object.values(SIZES);
+  const r = sizeCustom.getBoundingClientRect();
+  sizeReadout.style.left = r.left + r.width / 2 - 30 + "px";
+  sizeReadout.style.top = r.top - 48 + "px";
+  sizeReadout.style.display = "block";
+  sizeReadout.textContent = `${Math.round(sizePx)} px`;
   const move = (ev) => {
-    sizePx = Math.max(1, Math.min(48, startSize + (startY - ev.clientY) * 0.25));
+    let next = Math.max(1, Math.min(48, startSize + (startY - ev.clientY) * 0.25));
+    // detents: snap onto S/M/L/XL with a stronger bump
+    for (const v of presets) {
+      if (Math.abs(next - v) < 1.1) {
+        if (Math.round(sizePx) !== v) haptic(2);
+        next = v;
+      }
+    }
+    if (Math.round(next) !== Math.round(sizePx)) haptic(1); // tick per step
+    sizePx = next;
+    sizeReadout.textContent = `${Math.round(sizePx)} px`;
     updateSizeUI();
   };
   const up = () => {
     sizeCustom.removeEventListener("pointermove", move);
     sizeCustom.removeEventListener("pointerup", up);
+    sizeReadout.style.display = "none";
     prefs.sizePx = sizePx;
     savePrefs();
   };
@@ -2142,14 +2159,17 @@ const modalInput = document.getElementById("modalInput");
 const modalOk = document.getElementById("modalOk");
 const modalCancel = document.getElementById("modalCancel");
 const modalAlt = document.getElementById("modalAlt");
+const modalColor = document.getElementById("modalColor");
 
 // resolves: string/true = OK, {alt:true} = alt (destructive) button, null = cancel
-function showModal({ title, input = false, value = "", okLabel = "OK", altLabel = null }) {
+function showModal({ title, input = false, value = "", color = null, okLabel = "OK", altLabel = null }) {
   return new Promise((resolve) => {
     finalizeGesture(); // a dialog interrupts any in-flight ink cleanly
     modalTitle.textContent = title;
     modalInput.style.display = input ? "block" : "none";
     modalInput.value = value;
+    modalColor.style.display = color ? "block" : "none";
+    if (color) modalColor.value = /^#[0-9a-fA-F]{6}$/.test(color) ? color : "#1a6ee0";
     modalOk.textContent = okLabel;
     modalAlt.style.display = altLabel ? "block" : "none";
     if (altLabel) modalAlt.textContent = altLabel;
@@ -2161,7 +2181,8 @@ function showModal({ title, input = false, value = "", okLabel = "OK", altLabel 
       modalInput.onkeydown = null;
       resolve(result);
     };
-    modalOk.onclick = () => done(input ? modalInput.value.trim() || null : true);
+    modalOk.onclick = () =>
+      done(color ? modalColor.value : input ? modalInput.value.trim() || null : true);
     modalCancel.onclick = () => done(null);
     modalAlt.onclick = () => done({ alt: true });
     modalOverlay.onclick = (e) => {
@@ -2173,6 +2194,15 @@ function showModal({ title, input = false, value = "", okLabel = "OK", altLabel 
       if (e.key === "Escape") done(null);
     };
   });
+}
+
+// iOS has no vibration API, but toggling a native switch control fires a real
+// haptic tick (iOS 17.4+). Harmless no-op everywhere else.
+const hapticSwitch = document.getElementById("hapticSwitch");
+function haptic(n = 1) {
+  try {
+    for (let i = 0; i < n; i++) setTimeout(() => hapticSwitch.click(), i * 70);
+  } catch {}
 }
 
 // ============================== board tree: projects & boards ==============================
@@ -2221,6 +2251,7 @@ async function loadTree() {
     const closed = !!prefs.treeClosed[conv.id];
     const row = document.createElement("div");
     row.className = "projRow" + (closed ? " closed" : "");
+    row.dataset.conv = conv.id;
     const chev = document.createElement("span");
     chev.className = "projChev";
     chev.textContent = "\u25BC";
@@ -2239,7 +2270,43 @@ async function loadTree() {
       goTo(conv.id, b.id);
     });
     row.append(chev, name, add);
+
+    // tap toggles collapse; long-press manages the project
+    let projTimer = null;
+    let projHeld = false;
+    row.addEventListener("pointerdown", () => {
+      projHeld = false;
+      projTimer = setTimeout(async () => {
+        projHeld = true;
+        const res = await showModal({
+          title: `Project \u201C${conv.name}\u201D`,
+          input: true,
+          value: conv.name,
+          okLabel: "Rename",
+          altLabel: "Delete",
+        });
+        if (res && res.alt) {
+          const sure = await showModal({
+            title: `Delete \u201C${conv.name}\u201D and ALL ${conv.boards.length} of its boards?`,
+            okLabel: "Delete project",
+          });
+          if (!sure) return;
+          await fetch(`/api/conversation/${conv.id}`, { method: "DELETE" });
+          if (conv.id === ROOM.conv) goTo("sketchpad", "main");
+          else loadTree();
+        } else if (typeof res === "string" && res !== conv.name) {
+          await api("/api/conversations", { id: conv.id, name: res });
+          loadTree();
+        }
+      }, 550);
+    });
+    const projCancel = () => clearTimeout(projTimer);
+    row.addEventListener("pointerup", projCancel);
+    row.addEventListener("pointerleave", projCancel);
+    row.addEventListener("pointercancel", projCancel);
+    row.addEventListener("contextmenu", (e) => e.preventDefault());
     row.addEventListener("click", () => {
+      if (projHeld) return;
       prefs.treeClosed[conv.id] = !prefs.treeClosed[conv.id];
       savePrefs();
       loadTree();
@@ -2253,42 +2320,8 @@ async function loadTree() {
         item.textContent = b.name;
         if (conv.id === ROOM.conv && b.id === ROOM.board) title = `${conv.name} / ${b.name}`;
 
-        let pressTimer = null;
-        let longPressed = false;
-        item.addEventListener("pointerdown", () => {
-          longPressed = false;
-          pressTimer = setTimeout(async () => {
-            longPressed = true;
-            const res = await showModal({
-              title: `Board \u201C${b.name}\u201D`,
-              input: true,
-              value: b.name,
-              okLabel: "Rename",
-              altLabel: "Delete",
-            });
-            if (res && res.alt) {
-              const sure = await showModal({
-                title: `Delete \u201C${b.name}\u201D and everything on it?`,
-                okLabel: "Delete board",
-              });
-              if (!sure) return;
-              await fetch(`/api/board/${conv.id}/${b.id}`, { method: "DELETE" });
-              if (conv.id === ROOM.conv && b.id === ROOM.board) goTo(conv.id, "main");
-              else loadTree();
-            } else if (typeof res === "string" && res !== b.name) {
-              await api("/api/boards", { conversation: conv.id, id: b.id, name: res });
-              loadTree();
-            }
-          }, 550);
-        });
-        const cancelPress = () => clearTimeout(pressTimer);
-        item.addEventListener("pointerup", cancelPress);
-        item.addEventListener("pointerleave", cancelPress);
-        item.addEventListener("pointercancel", cancelPress);
-        item.addEventListener("click", () => {
-          if (!longPressed && !(conv.id === ROOM.conv && b.id === ROOM.board)) goTo(conv.id, b.id);
-        });
-        item.addEventListener("contextmenu", (e) => e.preventDefault());
+        // tap = switch; hold = manage; hold + drag = move to another project
+        wireBoardRow(item, conv, b);
         treeBody.appendChild(item);
       }
     } else if (conv.id === ROOM.conv) {
@@ -2299,6 +2332,7 @@ async function loadTree() {
 
   const newProj = document.createElement("button");
   newProj.id = "newProjBtn";
+  // (created in loadTree below)
   newProj.textContent = "+ New project";
   newProj.addEventListener("click", async () => {
     const n = await showModal({ title: "New project name", input: true, okLabel: "Create" });
@@ -2310,6 +2344,103 @@ async function loadTree() {
 
   treeTitle.textContent = title;
 }
+const dragGhost = document.getElementById("dragGhost");
+
+function wireBoardRow(item, conv, b) {
+  let pressTimer = null;
+  let armed = false;
+  let dragging = false;
+  let suppressClick = false;
+
+  item.addEventListener("pointerdown", (e) => {
+    armed = false;
+    dragging = false;
+    suppressClick = false;
+    const startX = e.clientX, startY = e.clientY;
+    try { item.setPointerCapture(e.pointerId); } catch {}
+    pressTimer = setTimeout(() => {
+      armed = true;
+      haptic(1);
+      item.classList.add("armed");
+    }, 500);
+
+    const move = (ev) => {
+      const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
+      if (!armed) {
+        if (dist > 12) clearTimeout(pressTimer); // scrolling, not holding
+        return;
+      }
+      if (!dragging && dist > 8) {
+        dragging = true;
+        dragGhost.textContent = b.name;
+        dragGhost.style.display = "block";
+      }
+      if (dragging) {
+        dragGhost.style.left = ev.clientX + 14 + "px";
+        dragGhost.style.top = ev.clientY - 16 + "px";
+        document.querySelectorAll(".projRow").forEach((r) => {
+          const rr2 = r.getBoundingClientRect();
+          const hit = ev.clientY >= rr2.top && ev.clientY <= rr2.bottom && r.dataset.conv !== conv.id;
+          r.classList.toggle("dropTarget", hit);
+        });
+      }
+    };
+
+    const up = async (ev) => {
+      clearTimeout(pressTimer);
+      item.removeEventListener("pointermove", move);
+      item.removeEventListener("pointerup", up);
+      item.removeEventListener("pointercancel", up);
+      item.classList.remove("armed");
+      dragGhost.style.display = "none";
+      const target = document.querySelector(".projRow.dropTarget");
+      document.querySelectorAll(".projRow").forEach((r) => r.classList.remove("dropTarget"));
+
+      if (dragging) {
+        suppressClick = true;
+        if (target) {
+          const toConv = target.dataset.conv;
+          haptic(2);
+          const moved = await api("/api/boards/move", { conversation: conv.id, board: b.id, to: toConv });
+          if (conv.id === ROOM.conv && b.id === ROOM.board) goTo(moved.conversation, moved.id);
+          else loadTree();
+        }
+      } else if (armed) {
+        suppressClick = true;
+        const res = await showModal({
+          title: `Board \u201C${b.name}\u201D`,
+          input: true,
+          value: b.name,
+          okLabel: "Rename",
+          altLabel: "Delete",
+        });
+        if (res && res.alt) {
+          const sure = await showModal({
+            title: `Delete \u201C${b.name}\u201D and everything on it?`,
+            okLabel: "Delete board",
+          });
+          if (!sure) return;
+          await fetch(`/api/board/${conv.id}/${b.id}`, { method: "DELETE" });
+          if (conv.id === ROOM.conv && b.id === ROOM.board) goTo(conv.id, "main");
+          else loadTree();
+        } else if (typeof res === "string" && res !== b.name) {
+          await api("/api/boards", { conversation: conv.id, id: b.id, name: res });
+          loadTree();
+        }
+      }
+    };
+
+    item.addEventListener("pointermove", move);
+    item.addEventListener("pointerup", up);
+    item.addEventListener("pointercancel", up);
+  });
+
+  item.addEventListener("click", () => {
+    if (!suppressClick && !(conv.id === ROOM.conv && b.id === ROOM.board)) goTo(conv.id, b.id);
+  });
+  item.addEventListener("contextmenu", (e) => e.preventDefault());
+}
+
 applyTreeCollapsed();
 loadTree();
 
