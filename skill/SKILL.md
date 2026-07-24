@@ -39,6 +39,8 @@ GET  /api/registry                            all conversations + boards
 POST /api/conversations {id?, name}           create conversation
 POST /api/boards {conversation, id?, name}    create board (rename: existing id + new name)
 DELETE /api/board/<conv>/<board>              delete board
+POST /api/boards/move {conversation, board, to}  move board between conversations
+DELETE /api/conversation/<conv>               delete conversation + all its boards
 GET  /api/board/<conv>/<board>                {shapes:[...]} full board as JSON
 POST /api/board/<conv>/<board>/ops            {"ops":[{"op":"put","shape":{...}} | {"op":"del","id":"..."}]}
 GET  /api/events?since=<ms-epoch>             user interactions
