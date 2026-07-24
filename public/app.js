@@ -133,6 +133,11 @@ function connect() {
           ["button", "slider", "choice", "toggle", "field", "embed"].includes(s.type)
         ).length;
         setTool(interactive >= 3 ? "pan" : "draw");
+        // ?fit=1 -> auto zoom-to-fit after load (headless agent snapshots)
+        if (new URLSearchParams(location.search).get("fit")) {
+          zoomToFit();
+          document.title = "Slate \u2713fit";  // readiness marker
+        }
       }
     } else if (msg.t === "ops") {
       for (const op of msg.ops) {
