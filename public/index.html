@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<title>Sketchpad</title>
+<title>Slate</title>
 <style>
   :root {
     --panel-bg: rgba(26, 26, 31, 0.92);
@@ -203,6 +203,30 @@
     -webkit-tap-highlight-color: transparent;
   }
   .swatch.active { border-color: #ffffff; }
+  .swatch.customAdd {
+    background: conic-gradient(#e0322f, #f5a11a, #149a4c, #1a6ee0, #8e44e8, #e0322f);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-size: 17px;
+    font-weight: 700;
+    text-shadow: 0 1px 2px rgba(0,0,0,0.6);
+  }
+  .swatch.small { width: 22px; height: 22px; border-width: 2px; }
+  #sizeCustom {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: none;
+    cursor: ns-resize;
+    position: relative;
+  }
+  #sizeCustom .dot {
+    border-radius: 50%;
+    background: currentColor;
+    pointer-events: none;
+  }
   .sizebtn {
     width: 36px;
     height: 36px;
@@ -286,79 +310,103 @@
   }
   #statusDot.on { background: var(--accent); }
 
-  /* ---------- board bar (top-left, always visible) ---------- */
-  #boardBar {
+  /* ---------- board tree (left, project-organized) ---------- */
+  #boardTree {
     top: calc(env(safe-area-inset-top, 0px) + 10px);
     left: 12px;
+    width: 252px;
+    max-height: calc(100vh - 150px);
+    display: flex;
+    flex-direction: column;
+    z-index: 25;
+    padding: 6px;
+  }
+  #boardTree.collapsed { width: auto; max-width: 320px; }
+  #boardTree.collapsed #treeBody { display: none; }
+  #treeHeader {
     display: flex;
     align-items: center;
-    gap: 4px;
-    padding: 5px 6px;
-    z-index: 25;
-    max-width: calc(100vw - 24px);
+    gap: 6px;
+    flex: none;
   }
-  #convBtn {
+  #treeHeader .btn { width: 36px; height: 36px; flex: none; }
+  #treeToggle svg { transition: transform 0.18s; transform: rotate(90deg); }
+  #boardTree.collapsed #treeToggle svg { transform: rotate(0deg); }
+  #treeTitle {
+    font-size: 13px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding-right: 8px;
+  }
+  #treeBody {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 4px 2px 2px;
+  }
+  .projRow {
+    display: flex;
+    align-items: center;
+    margin-top: 8px;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .projChev {
+    width: 24px;
+    text-align: center;
+    color: rgba(255, 255, 255, 0.4);
+    font-size: 10px;
+    transition: transform 0.15s;
+    flex: none;
+  }
+  .projRow.closed .projChev { transform: rotate(-90deg); }
+  .projName {
+    flex: 1;
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    color: rgba(255, 255, 255, 0.5);
+    padding: 7px 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .projAdd {
     border: none;
     background: transparent;
-    color: rgba(255, 255, 255, 0.55);
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.8px;
-    text-transform: uppercase;
-    padding: 9px 10px;
+    color: rgba(255, 255, 255, 0.4);
+    font-size: 16px;
     cursor: pointer;
-    border-radius: 10px;
+    padding: 4px 8px;
     flex: none;
-    white-space: nowrap;
-    -webkit-tap-highlight-color: transparent;
   }
-  #convBtn:hover { background: var(--btn-bg-hover); color: #fff; }
-  #boardTabs {
-    display: flex;
-    gap: 4px;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-  }
-  #boardTabs::-webkit-scrollbar { display: none; }
-  .tab {
-    border: none;
-    background: var(--btn-bg);
-    color: var(--text);
-    font-size: 13.5px;
-    font-weight: 500;
-    padding: 9px 15px;
-    border-radius: 10px;
-    cursor: pointer;
-    white-space: nowrap;
-    flex: none;
-    -webkit-tap-highlight-color: transparent;
-  }
-  .tab.active { background: var(--btn-bg-active); font-weight: 700; }
-  #addBoardBtn { width: 38px; height: 38px; font-size: 19px; }
-
-  /* ---------- anchored menu ---------- */
-  #convMenu {
-    position: fixed;
-    display: none;
-    z-index: 40;
-    padding: 6px;
-    min-width: 230px;
-    max-height: 60vh;
-    overflow-y: auto;
-  }
-  #convMenu.open { display: block; }
-  .menuItem {
-    padding: 11px 13px;
+  .projAdd:hover { color: #fff; }
+  .boardRow {
+    padding: 9px 10px 9px 26px;
     border-radius: 10px;
     font-size: 14px;
     cursor: pointer;
-    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     -webkit-tap-highlight-color: transparent;
   }
-  .menuItem:hover { background: var(--btn-bg-hover); }
-  .menuItem.active { background: var(--btn-bg-active); font-weight: 600; }
-  .menuItem.muted { color: rgba(255, 255, 255, 0.55); }
+  .boardRow:hover { background: var(--btn-bg-hover); }
+  .boardRow.active { background: var(--btn-bg-active); font-weight: 600; }
+  #newProjBtn {
+    margin: 12px 4px 4px;
+    padding: 9px;
+    border: 1px dashed rgba(255, 255, 255, 0.22);
+    border-radius: 10px;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.55);
+    font-size: 12.5px;
+    cursor: pointer;
+    width: calc(100% - 8px);
+  }
+  #newProjBtn:hover { color: #fff; border-color: rgba(255, 255, 255, 0.45); }
 
   /* ---------- modal (confirm/prompt replacement) ---------- */
   #modalOverlay {
@@ -445,12 +493,16 @@
 <div id="embedLayer"></div>
 <canvas id="overlay"></canvas>
 
-<div class="panel" id="boardBar">
-  <button id="convBtn"></button>
-  <div id="boardTabs"></div>
-  <button class="btn" id="addBoardBtn" title="New board">+</button>
+<div class="panel" id="boardTree">
+  <div id="treeHeader">
+    <button class="btn" id="treeToggle" title="Collapse boards">
+      <svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+    </button>
+    <span id="treeTitle">Slate</span>
+  </div>
+  <div id="treeBody"></div>
 </div>
-<div class="panel" id="convMenu"></div>
+<input type="color" id="colorPicker" style="position:fixed; left:-100px; top:-100px; width:1px; height:1px; opacity:0;" />
 
 <div id="modalOverlay">
   <div class="panel" id="modal">
@@ -471,6 +523,7 @@
 <div class="panel" id="stylePanel">
   <div class="grip" data-drag="stylePanel">&#8226;&#8226;&#8226;</div>
   <div class="section" id="colorSection"></div>
+  <div class="section" id="recentSection"></div>
   <div class="sep"></div>
   <div class="section" id="sizeSection"></div>
   <div id="resizeHandle"></div>

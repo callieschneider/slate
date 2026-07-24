@@ -420,7 +420,7 @@ function lanAddresses() {
 }
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log("Sketchpad platform running:");
+  console.log("Slate running:");
   console.log(`  Mac:     http://localhost:${PORT}`);
   for (const a of lanAddresses()) console.log(`  Device:  http://${a}:${PORT}`);
   console.log(`Boards -> ${BOARDS_DIR}`);
