@@ -204,28 +204,69 @@
   }
   .swatch.active { border-color: #ffffff; }
   .swatch.customAdd {
-    background: conic-gradient(#e0322f, #f5a11a, #149a4c, #1a6ee0, #8e44e8, #e0322f);
+    background:
+      radial-gradient(closest-side, #1a1a1f 58%, transparent 60%),
+      conic-gradient(#ff3b30, #ff9500, #ffe600, #34c759, #00c7be, #007aff, #af52de, #ff3b30);
     display: flex;
     align-items: center;
     justify-content: center;
     color: #fff;
-    font-size: 17px;
-    font-weight: 700;
-    text-shadow: 0 1px 2px rgba(0,0,0,0.6);
+    font-size: 16px;
+    font-weight: 600;
   }
   .swatch.small { width: 22px; height: 22px; border-width: 2px; }
   #sizeCustom {
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
+    gap: 1px;
     touch-action: none;
     cursor: ns-resize;
     position: relative;
+    height: 46px;
+    width: 40px;
   }
   #sizeCustom .dot {
     border-radius: 50%;
     background: currentColor;
     pointer-events: none;
+    flex: none;
+  }
+  #sizeCustom .sizeNum {
+    font-size: 8.5px;
+    font-weight: 700;
+    opacity: 0.75;
+    pointer-events: none;
+    line-height: 1;
+  }
+  #sizeReadout {
+    position: fixed;
+    display: none;
+    z-index: 45;
+    background: var(--panel-bg);
+    border: 1px solid var(--panel-border);
+    border-radius: 10px;
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 700;
+    padding: 8px 12px;
+    pointer-events: none;
+  }
+  .boardRow.armed { background: var(--btn-bg-active); transform: scale(1.03); }
+  .projRow.dropTarget .projName { color: #34c759; }
+  #dragGhost {
+    position: fixed;
+    display: none;
+    z-index: 60;
+    background: var(--panel-bg);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 10px;
+    color: var(--text);
+    font-size: 14px;
+    padding: 8px 14px;
+    pointer-events: none;
+    box-shadow: var(--shadow);
   }
   .sizebtn {
     width: 36px;
@@ -433,6 +474,17 @@
     margin-bottom: 14px;
     display: none;
   }
+  #modalColor {
+    display: none;
+    width: 100%;
+    height: 52px;
+    border: 1px solid var(--panel-border);
+    border-radius: 12px;
+    padding: 4px;
+    background: rgba(255, 255, 255, 0.08);
+    margin-bottom: 14px;
+    cursor: pointer;
+  }
   #modalBtns { display: flex; gap: 8px; justify-content: flex-end; }
   .modalBtn {
     border: none;
@@ -502,12 +554,15 @@
   </div>
   <div id="treeBody"></div>
 </div>
-<input type="color" id="colorPicker" style="position:fixed; left:-100px; top:-100px; width:1px; height:1px; opacity:0;" />
+<div id="sizeReadout"></div>
+<div id="dragGhost"></div>
+<label style="position:fixed; left:-200px; top:-200px;"><input type="checkbox" switch id="hapticSwitch" /></label>
 
 <div id="modalOverlay">
   <div class="panel" id="modal">
     <div id="modalTitle"></div>
     <input id="modalInput" autocapitalize="off" autocorrect="off" />
+    <input type="color" id="modalColor" />
     <div id="modalBtns">
       <button class="modalBtn danger" id="modalAlt" style="display:none; margin-right:auto;">Delete</button>
       <button class="modalBtn" id="modalCancel">Cancel</button>
