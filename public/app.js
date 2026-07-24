@@ -65,7 +65,6 @@ let zCounter = 1;
 
 let tool = "draw";
 let color = COLORS[0];
-let sizeKey = "M";
 let selectedId = null;
 let editingTextId = null;
 let pressedButtonId = null;
@@ -932,8 +931,10 @@ let lastTap = { t: 0, x: 0, y: 0 };
 
 const brushWidth = (pressure) => {
   const p = pressure > 0 ? pressure : 0.5;
-  return (SIZES[sizeKey] * (0.4 + p * 1.2)) / camera.z;
+  return (sizePx * (0.4 + p * 1.2)) / camera.z;
 };
+
+const textSizePx = () => Math.min(80, Math.max(14, sizePx * 3.5));
 
 // Real-device telemetry: iPad fingertips report 42-83px contact patches, so
 // size only identifies truly huge contacts as palms. Regular touch draws;
@@ -950,10 +951,9 @@ function allowedForTool(e) {
 canvas.addEventListener("pointerdown", (e) => {
   diag("down", e, { p: +e.pressure.toFixed(2) });
   e.preventDefault();
-  // dismissing an open menu must never leave ink
-  if (typeof convMenu !== "undefined" && convMenu.classList.contains("open")) {
-    convMenu.classList.remove("open");
-    diag("drop", e, { why: "menu-dismiss" });
+  // dialogs behave like toolbars: NOTHING reaches the canvas while one is up
+  if (document.getElementById("modalOverlay").classList.contains("open")) {
+    diag("drop", e, { why: "modal-open" });
     return;
   }
   if (e.pointerType === "mouse") {
@@ -1476,7 +1476,7 @@ let editorContext = null; // {id or null, world, size, color, before}
 function openTextEditor(id, worldPos) {
   commitTextEditor();
   let shape = id ? shapes.get(id) : null;
-  const size = shape ? shape.size : TEXT_SIZES[sizeKey] / camera.z;
+  const size = shape ? shape.size : textSizePx() / camera.z;
   const world = shape ? { x: shape.x, y: shape.y } : worldPos;
   const col = shape ? shape.color : color;
   editorContext = { id, world, size, color: col, before: snap(shape) };
@@ -1626,7 +1626,7 @@ window.addEventListener("paste", (e) => {
     const center = toWorld(window.innerWidth / 2, window.innerHeight / 2);
     const shape = {
       id: uid(), type: "text", z: zCounter++,
-      x: center.x, y: center.y, size: TEXT_SIZES[sizeKey] / camera.z, color, text,
+      x: center.x, y: center.y, size: textSizePx() / camera.z, color, text,
     };
     putShape(shape);
     pushUndo([{ id: shape.id, before: null, after: snap(shape) }]);
@@ -1665,6 +1665,12 @@ const stylePanel = document.getElementById("stylePanel");
 const bottomBar = document.getElementById("bottomBar");
 const toastEl = document.getElementById("toast");
 
+// prefs load early — colors, sizes, layout, and the tree all persist here
+const PREFS_KEY = "sketchpad-ui-v3";
+let prefs = { handed: "right", panels: {} };
+try { prefs = { ...prefs, ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") }; } catch {}
+const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+
 function mkBtn(icon, title, onClick, id) {
   const b = document.createElement("button");
   b.className = "btn";
@@ -1698,32 +1704,153 @@ function setTool(t) {
   embedLayer.classList.toggle("interactive", t === "select" || t === "pan");
 }
 
-// --- style panel ---
+// --- style panel: colors ---
 const colorSection = document.getElementById("colorSection");
+const recentSection = document.getElementById("recentSection");
 const sizeSection = document.getElementById("sizeSection");
-for (const c of COLORS) {
-  const el = document.createElement("div");
-  el.className = "swatch" + (c === color ? " active" : "");
-  el.style.background = c;
-  el.addEventListener("click", () => {
-    color = c;
-    colorSection.querySelectorAll(".swatch").forEach((s) => s.classList.remove("active"));
-    el.classList.add("active");
-    applyStyleToSelection();
+const colorPicker = document.getElementById("colorPicker");
+
+let swatches = Array.isArray(prefs.swatches) && prefs.swatches.length === 6 ? [...prefs.swatches] : [...COLORS];
+let recents = Array.isArray(prefs.recents) ? [...prefs.recents] : [];
+
+function pickColor(initial) {
+  return new Promise((resolve) => {
+    colorPicker.value = /^#[0-9a-fA-F]{6}$/.test(initial) ? initial : "#1a6ee0";
+    const onChange = () => {
+      colorPicker.removeEventListener("change", onChange);
+      resolve(colorPicker.value);
+    };
+    colorPicker.addEventListener("change", onChange);
+    colorPicker.click();
   });
-  colorSection.appendChild(el);
 }
+
+function setColor(c) {
+  color = c;
+  recents = [c, ...recents.filter((x) => x !== c)].slice(0, 6);
+  prefs.recents = recents;
+  savePrefs();
+  renderColorUI();
+  applyStyleToSelection();
+}
+
+// tap = use, hold = redefine that swatch to any color
+function wireSwatchPress(el, onTap, onHold) {
+  let timer = null;
+  let held = false;
+  el.addEventListener("pointerdown", () => {
+    held = false;
+    timer = setTimeout(async () => {
+      held = true;
+      if (onHold) await onHold();
+    }, 500);
+  });
+  const cancel = () => clearTimeout(timer);
+  el.addEventListener("pointerup", cancel);
+  el.addEventListener("pointerleave", cancel);
+  el.addEventListener("pointercancel", cancel);
+  el.addEventListener("click", () => {
+    if (!held) onTap();
+  });
+  el.addEventListener("contextmenu", (e) => e.preventDefault());
+}
+
+function renderColorUI() {
+  colorSection.innerHTML = "";
+  swatches.forEach((c, i) => {
+    const el = document.createElement("div");
+    el.className = "swatch" + (c === color ? " active" : "");
+    el.style.background = c;
+    el.title = "Tap to use, hold to change";
+    wireSwatchPress(
+      el,
+      () => setColor(swatches[i]),
+      async () => {
+        const picked = await pickColor(swatches[i]);
+        if (!picked) return;
+        swatches[i] = picked;
+        prefs.swatches = swatches;
+        savePrefs();
+        setColor(picked);
+      }
+    );
+    colorSection.appendChild(el);
+  });
+  const add = document.createElement("div");
+  add.className = "swatch customAdd";
+  add.textContent = "+";
+  add.title = "Pick any color";
+  add.addEventListener("click", async () => {
+    const picked = await pickColor(color);
+    if (picked) setColor(picked);
+  });
+  colorSection.appendChild(add);
+
+  recentSection.innerHTML = "";
+  for (const c of recents) {
+    const el = document.createElement("div");
+    el.className = "swatch small" + (c === color ? " active" : "");
+    el.style.background = c;
+    el.addEventListener("click", () => setColor(c));
+    recentSection.appendChild(el);
+  }
+}
+renderColorUI();
+
+// --- style panel: sizes (presets + drag-to-size) ---
+let sizePx = typeof prefs.sizePx === "number" ? prefs.sizePx : SIZES.M;
+const sizeCustom = document.createElement("button");
+sizeCustom.className = "sizebtn";
+sizeCustom.id = "sizeCustom";
+sizeCustom.title = "Drag up/down for any size";
+const sizeDot = document.createElement("div");
+sizeDot.className = "dot";
+sizeCustom.appendChild(sizeDot);
+
+const presetBtns = [];
 for (const k of Object.keys(SIZES)) {
   const el = document.createElement("button");
-  el.className = "sizebtn" + (k === sizeKey ? " active" : "");
+  el.className = "sizebtn";
   el.textContent = k;
   el.addEventListener("click", () => {
-    sizeKey = k;
-    sizeSection.querySelectorAll(".sizebtn").forEach((s) => s.classList.remove("active"));
-    el.classList.add("active");
+    sizePx = SIZES[k];
+    prefs.sizePx = sizePx;
+    savePrefs();
+    updateSizeUI();
   });
+  presetBtns.push([k, el]);
   sizeSection.appendChild(el);
 }
+sizeSection.appendChild(sizeCustom);
+
+function updateSizeUI() {
+  for (const [k, el] of presetBtns) el.classList.toggle("active", SIZES[k] === Math.round(sizePx));
+  const d = Math.max(3, Math.min(26, sizePx));
+  sizeDot.style.width = d + "px";
+  sizeDot.style.height = d + "px";
+  sizeCustom.classList.toggle("active", !Object.values(SIZES).includes(Math.round(sizePx)));
+  sizeCustom.title = `${Math.round(sizePx)}px — drag up/down`;
+}
+updateSizeUI();
+
+sizeCustom.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  try { sizeCustom.setPointerCapture(e.pointerId); } catch {}
+  const startY = e.clientY;
+  const startSize = sizePx;
+  const move = (ev) => {
+    sizePx = Math.max(1, Math.min(48, startSize + (startY - ev.clientY) * 0.25));
+    updateSizeUI();
+  };
+  const up = () => {
+    sizeCustom.removeEventListener("pointermove", move);
+    sizeCustom.removeEventListener("pointerup", up);
+    prefs.sizePx = sizePx;
+    savePrefs();
+  };
+  sizeCustom.addEventListener("pointermove", move);
+  sizeCustom.addEventListener("pointerup", up);
+});
 
 function applyStyleToSelection() {
   const sel = selectedId && shapes.get(selectedId);
@@ -1861,12 +1988,6 @@ function toast(msg) {
 }
 
 // ============================== panel layout: drag, resize, handedness ==============================
-
-const PREFS_KEY = "sketchpad-ui-v3";
-let prefs = { handed: "right", panels: {} };
-try { prefs = { ...prefs, ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") }; } catch {}
-
-const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
 
 function defaultLayout() {
   const W = window.innerWidth, H = window.innerHeight;
@@ -2025,6 +2146,7 @@ const modalAlt = document.getElementById("modalAlt");
 // resolves: string/true = OK, {alt:true} = alt (destructive) button, null = cancel
 function showModal({ title, input = false, value = "", okLabel = "OK", altLabel = null }) {
   return new Promise((resolve) => {
+    finalizeGesture(); // a dialog interrupts any in-flight ink cleanly
     modalTitle.textContent = title;
     modalInput.style.display = input ? "block" : "none";
     modalInput.value = value;
@@ -2053,13 +2175,12 @@ function showModal({ title, input = false, value = "", okLabel = "OK", altLabel 
   });
 }
 
-// ============================== board bar: conversations & boards ==============================
+// ============================== board tree: projects & boards ==============================
 
-const boardBar = document.getElementById("boardBar");
-const convBtn = document.getElementById("convBtn");
-const boardTabs = document.getElementById("boardTabs");
-const addBoardBtn = document.getElementById("addBoardBtn");
-const convMenu = document.getElementById("convMenu");
+const boardTree = document.getElementById("boardTree");
+const treeBody = document.getElementById("treeBody");
+const treeTitle = document.getElementById("treeTitle");
+const treeToggle = document.getElementById("treeToggle");
 
 const goTo = (conv, board) => {
   location.hash = `${conv}/${board}`; // hashchange reloads into the new room
@@ -2076,105 +2197,121 @@ async function api(pathname, body) {
 }
 
 let registryCache = { conversations: [] };
+prefs.treeClosed = prefs.treeClosed || {};
 
-async function loadBoardBar() {
+function applyTreeCollapsed() {
+  boardTree.classList.toggle("collapsed", prefs.treeOpen === false);
+}
+treeToggle.addEventListener("click", () => {
+  prefs.treeOpen = prefs.treeOpen === false ? true : false;
+  savePrefs();
+  applyTreeCollapsed();
+});
+
+async function loadTree() {
   try {
     registryCache = await api("/api/registry");
   } catch {
     return;
   }
-  const conv =
-    registryCache.conversations.find((c) => c.id === ROOM.conv) ||
-    { id: ROOM.conv, name: ROOM.conv, boards: [{ id: ROOM.board, name: ROOM.board }] };
-  convBtn.textContent = conv.name + " \u25BE";
-  boardTabs.innerHTML = "";
-  for (const b of conv.boards) {
-    const t = document.createElement("button");
-    t.className = "tab" + (b.id === ROOM.board ? " active" : "");
-    t.textContent = b.name;
+  treeBody.innerHTML = "";
+  let title = "Slate";
 
-    // tap switches; long-press (550ms) opens rename/delete
-    let pressTimer = null;
-    let longPressed = false;
-    t.addEventListener("pointerdown", () => {
-      longPressed = false;
-      pressTimer = setTimeout(async () => {
-        longPressed = true;
-        const res = await showModal({
-          title: `Board \u201C${b.name}\u201D`,
-          input: true,
-          value: b.name,
-          okLabel: "Rename",
-          altLabel: "Delete",
+  for (const conv of registryCache.conversations) {
+    const closed = !!prefs.treeClosed[conv.id];
+    const row = document.createElement("div");
+    row.className = "projRow" + (closed ? " closed" : "");
+    const chev = document.createElement("span");
+    chev.className = "projChev";
+    chev.textContent = "\u25BC";
+    const name = document.createElement("span");
+    name.className = "projName";
+    name.textContent = conv.name;
+    const add = document.createElement("button");
+    add.className = "projAdd";
+    add.textContent = "+";
+    add.title = "New board in " + conv.name;
+    add.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const n = await showModal({ title: `New board in ${conv.name}`, input: true, okLabel: "Create" });
+      if (!n) return;
+      const b = await api("/api/boards", { conversation: conv.id, name: n });
+      goTo(conv.id, b.id);
+    });
+    row.append(chev, name, add);
+    row.addEventListener("click", () => {
+      prefs.treeClosed[conv.id] = !prefs.treeClosed[conv.id];
+      savePrefs();
+      loadTree();
+    });
+    treeBody.appendChild(row);
+
+    if (!closed) {
+      for (const b of conv.boards) {
+        const item = document.createElement("div");
+        item.className = "boardRow" + (conv.id === ROOM.conv && b.id === ROOM.board ? " active" : "");
+        item.textContent = b.name;
+        if (conv.id === ROOM.conv && b.id === ROOM.board) title = `${conv.name} / ${b.name}`;
+
+        let pressTimer = null;
+        let longPressed = false;
+        item.addEventListener("pointerdown", () => {
+          longPressed = false;
+          pressTimer = setTimeout(async () => {
+            longPressed = true;
+            const res = await showModal({
+              title: `Board \u201C${b.name}\u201D`,
+              input: true,
+              value: b.name,
+              okLabel: "Rename",
+              altLabel: "Delete",
+            });
+            if (res && res.alt) {
+              const sure = await showModal({
+                title: `Delete \u201C${b.name}\u201D and everything on it?`,
+                okLabel: "Delete board",
+              });
+              if (!sure) return;
+              await fetch(`/api/board/${conv.id}/${b.id}`, { method: "DELETE" });
+              if (conv.id === ROOM.conv && b.id === ROOM.board) goTo(conv.id, "main");
+              else loadTree();
+            } else if (typeof res === "string" && res !== b.name) {
+              await api("/api/boards", { conversation: conv.id, id: b.id, name: res });
+              loadTree();
+            }
+          }, 550);
         });
-        if (res && res.alt) {
-          const sure = await showModal({
-            title: `Delete \u201C${b.name}\u201D and everything on it?`,
-            okLabel: "Delete board",
-          });
-          if (!sure) return;
-          await fetch(`/api/board/${conv.id}/${b.id}`, { method: "DELETE" });
-          if (b.id === ROOM.board) goTo(conv.id, "main");
-          else loadBoardBar();
-        } else if (typeof res === "string" && res !== b.name) {
-          await api("/api/boards", { conversation: conv.id, id: b.id, name: res });
-          loadBoardBar();
-        }
-      }, 550);
-    });
-    const cancelPress = () => clearTimeout(pressTimer);
-    t.addEventListener("pointerup", cancelPress);
-    t.addEventListener("pointerleave", cancelPress);
-    t.addEventListener("pointercancel", cancelPress);
-    t.addEventListener("click", () => {
-      if (!longPressed) goTo(conv.id, b.id);
-    });
-    t.addEventListener("contextmenu", (e) => e.preventDefault());
-    boardTabs.appendChild(t);
+        const cancelPress = () => clearTimeout(pressTimer);
+        item.addEventListener("pointerup", cancelPress);
+        item.addEventListener("pointerleave", cancelPress);
+        item.addEventListener("pointercancel", cancelPress);
+        item.addEventListener("click", () => {
+          if (!longPressed && !(conv.id === ROOM.conv && b.id === ROOM.board)) goTo(conv.id, b.id);
+        });
+        item.addEventListener("contextmenu", (e) => e.preventDefault());
+        treeBody.appendChild(item);
+      }
+    } else if (conv.id === ROOM.conv) {
+      const b = conv.boards.find((x) => x.id === ROOM.board);
+      if (b) title = `${conv.name} / ${b.name}`;
+    }
   }
-}
-loadBoardBar();
 
-addBoardBtn.addEventListener("click", async () => {
-  const name = await showModal({ title: "New board name", input: true, okLabel: "Create" });
-  if (!name) return;
-  const b = await api("/api/boards", { conversation: ROOM.conv, name });
-  goTo(ROOM.conv, b.id);
-});
-
-convBtn.addEventListener("click", () => {
-  if (convMenu.classList.contains("open")) {
-    convMenu.classList.remove("open");
-    return;
-  }
-  convMenu.innerHTML = "";
-  for (const c of registryCache.conversations) {
-    const item = document.createElement("div");
-    item.className = "menuItem" + (c.id === ROOM.conv ? " active" : "");
-    item.textContent = c.name;
-    item.addEventListener("click", () => {
-      convMenu.classList.remove("open");
-      if (c.id !== ROOM.conv) goTo(c.id, c.boards[0]?.id || "main");
-    });
-    convMenu.appendChild(item);
-  }
-  const add = document.createElement("div");
-  add.className = "menuItem muted";
-  add.textContent = "+ New conversation";
-  add.addEventListener("click", async () => {
-    convMenu.classList.remove("open");
-    const name = await showModal({ title: "New conversation name", input: true, okLabel: "Create" });
-    if (!name) return;
-    const c = await api("/api/conversations", { name });
+  const newProj = document.createElement("button");
+  newProj.id = "newProjBtn";
+  newProj.textContent = "+ New project";
+  newProj.addEventListener("click", async () => {
+    const n = await showModal({ title: "New project name", input: true, okLabel: "Create" });
+    if (!n) return;
+    const c = await api("/api/conversations", { name: n });
     goTo(c.id, "main");
   });
-  convMenu.appendChild(add);
+  treeBody.appendChild(newProj);
 
-  const r = boardBar.getBoundingClientRect();
-  convMenu.style.left = r.left + "px";
-  convMenu.style.top = r.bottom + 8 + "px";
-  convMenu.classList.add("open");
-});
+  treeTitle.textContent = title;
+}
+applyTreeCollapsed();
+loadTree();
 
 // page pinch-zoom must never happen — the canvas has its own zoom
 document.addEventListener(

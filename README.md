@@ -1,72 +1,78 @@
-# Sketchpad — live shared canvas platform
+# Slate
 
-A multi-device whiteboard and realtime agent⇄user visual interface that is
-100% ours: no frameworks, no build step, no licenses. **Conversations** (one
-per project) contain **boards**; every board is live-synced across all open
-devices AND writable by agents over HTTP, so Callie watches agents draw and
-agents watch Callie draw. Agents can post text, images, and pressable
-buttons; button presses land in an event feed agents poll.
+**A live shared canvas between you and your AI agents.**
 
-Agent usage guide: `~/.cursor/skills/sketchpad-canvas/SKILL.md`.
+Slate is a self-hosted, multi-device whiteboard platform built as an
+agent⇄human interface: you draw, write, tap, slide, and pick from any device
+(iPad + Apple Pencil, phone, desktop); agents read and write the same boards
+over a simple HTTP API in real time — and can *block until you respond*, so
+you answer questions by touch instead of typing.
 
-## Run
-
-```bash
-npm start          # port 4747, only dependency is `ws`
-```
-
-Open `http://<Mac LAN IP>:4747` on any device on the same WiFi (the server
-prints the URLs on startup). On iPad/iPhone: Safari → Share →
-**Add to Home Screen** for a full-screen app.
+100% self-contained: no frameworks, no build step, no accounts, no licenses.
+One dependency (`ws`).
 
 ## Features
 
-- **Tools:** select (drag empty space to pan), pan, draw, eraser, text.
-  Keyboard: V P D E T, Cmd+Z / Shift+Cmd+Z, Delete, Cmd+D.
-- **Images:** photo button (camera roll picker — JPEG/PNG forced so iOS
-  transcodes HEIC automatically, 60MB cap), paste, or drag-drop.
-- **Text:** text tool tap to add, double-tap a text with select to edit,
-  paste plain text to drop it on the canvas.
-- **UI:** dark floating panels, all draggable by their grip dots. The style
-  panel resizes from its corner knob (fat grid ⇄ skinny column). The bottom
-  bar has zoom, undo/redo, photo, duplicate, delete, clear, and a
-  **left/right-handed toggle** that mirrors the layout. Layout prefs persist
-  per device (localStorage).
-- **Navigation:** two-finger pan/pinch on touch, wheel pans / ctrl+wheel
-  zooms on desktop, zoom-to-fit in the bottom bar.
-- **Sync:** op-based websocket protocol (`/ws`), strokes stream live while
-  drawing, auto-reconnect with backoff and an offline outbox. Server persists
-  to `data/canvas.json` (1s debounce + 30s interval + on shutdown); uploads
-  live in `data/uploads/`.
+- **Infinite vector canvas** — pressure ink (Apple Pencil with palm
+  rejection), text, photos, ~10 orders of magnitude of zoom, realtime sync
+  across every open device.
+- **Projects & boards** — left-hand tree, organized by project; create,
+  rename, delete (long-press a board).
+- **Interactive primitives** — buttons, sliders, tap-to-type fields,
+  segmented choices, toggles, link tiles, zones, cards. Every interaction
+  lands in an event feed agents can block on (`scripts/wait-for-input.mjs`).
+- **HTML embeds** — real HTML panels living inside the canvas, pan/zoom
+  native, wired to the same event feed. Density without limits.
+- **AI-skinned dashboards** — generate console art from a wireframe of your
+  layout, overlay invisible controls, and get photoreal interactive surfaces
+  whose state changes cost nothing.
+- **Any color, any size** — hold a swatch to redefine it, recents row, and a
+  drag-to-size brush. Dark mode. Left/right-handed layouts. Panels snap to
+  edges and reorient.
 
-## Boards, API, and agent access
+## Install
 
-- URL routing: `http://host:4747#<conversation>/<board>` (default `sketchpad/main`).
-  Sidebar (top-left) lists conversations and boards, creates new ones.
-- HTTP API: `GET /api/registry`, `POST /api/conversations`, `POST /api/boards`,
-  `GET /api/board/:conv/:board`, `POST /api/board/:conv/:board/ops`,
-  `GET /api/events?since=ms`, `PUT|GET /uploads/:file`. API writes broadcast
-  live to open devices.
-- Button shapes (`{type:'button', label, ...}`) are pressable with any tool;
-  presses append to `data/events.jsonl` and `GET /api/events`.
-- To read handwriting, agents open the board in the IDE browser, run
-  `window.sk.zoomToFit()`, and screenshot (vision). Typed text and all shape
-  data are in the board JSON. Boards persist to `data/boards/<conv>__<board>.json`.
-
-## Shape model
-
-```
-stroke: { id, type, z, color, pts: [[x, y, width], ...] }   // world coords
-image:  { id, type, z, x, y, w, h, src }                    // src -> /uploads/
-text:   { id, type, z, x, y, size, color, text }
+```bash
+git clone <this repo> slate && cd slate
+./install.sh          # npm install + registers the Cursor agent skill
+npm start             # port 4747; LAN URLs print on startup
 ```
 
-Sync protocol: client⇄server `{t:'ops', ops:[{op:'put', shape}|{op:'del', id}]}`,
-server sends `{t:'init', shapes}` on connect and `{t:'presence', online}` on
-join/leave. Last-writer-wins per shape.
+Open `http://<host>:4747` on any device on your network. On iPad/iPhone:
+Safari → Share → **Add to Home Screen**.
+
+The installer writes the agent skill to `~/.cursor/skills/slate-canvas/` so
+Cursor agents on this machine know how to create boards, post controls, wait
+for your input, and read what you drew. The full agent contract is in
+[`skill/SKILL.md`](skill/SKILL.md).
+
+## How agents use it
+
+```
+GET  /api/registry                          conversations + boards
+POST /api/conversations {id?, name}
+POST /api/boards {conversation, id?, name}
+GET  /api/board/<conv>/<board>              full board JSON
+POST /api/board/<conv>/<board>/ops          put/del shapes, broadcast live
+GET  /api/events?since=<ms>                 button/slider/field/choice/toggle events
+PUT  /uploads/<file>                        images and files
+```
+
+The blocking-input loop: post a question + buttons (or a draw zone + Submit),
+run `scripts/wait-for-input.mjs` in the background, end your turn — the
+user's press wakes you with the answer, then you read the board JSON and
+screenshot any handwriting.
+
+## Fork it
+
+It's MIT. The whole engine is three files (`server/index.js`,
+`public/app.js`, `public/index.html`) plus a page or two. Make it yours.
 
 ## History
 
-- v1: snapshot-button sketchpad (git history)
-- v2: tldraw-based live canvas (git history) — dropped for license reasons
-- v3: fully custom engine (current)
+Built in one long night (and morning) of iteration between Callie and his
+agent — from a snapshot-button sketchpad, through a tldraw phase (dropped for
+licensing), to a fully custom engine with palm-rejection telemetry wars,
+multi-board sync, interactive primitives, HTML embeds, and AI-generated
+console skins. The folder is still named `sketchpad/` locally out of respect
+for the journey.
