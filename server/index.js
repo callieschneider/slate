@@ -484,9 +484,12 @@ function lanAddresses() {
   return out;
 }
 
-server.listen(PORT, "0.0.0.0", () => {
+const HOST = process.env.HOST || "127.0.0.1";
+server.listen(PORT, HOST, () => {
   console.log("Slate running:");
   console.log(`  Mac:     http://localhost:${PORT}`);
-  for (const a of lanAddresses()) console.log(`  Device:  http://${a}:${PORT}`);
+  if (HOST === "0.0.0.0") {
+    for (const a of lanAddresses()) console.log(`  Device:  http://${a}:${PORT}`);
+  }
   console.log(`Boards -> ${BOARDS_DIR}`);
 });
